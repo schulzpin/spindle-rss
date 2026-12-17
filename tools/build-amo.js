@@ -91,7 +91,8 @@ A calm RSS reader (unofficial fork of Smart RSS) with themes, resizable fonts an
 ## Description
 
 Spindle is an unofficial, community-maintained fork of the archived Smart RSS
-reader (originally by Martin Kadlec). It keeps the familiar three-pane RSS
+reader (github.com/SmartRSS/Smart-RSS, originally created by Martin Kadlec and
+later maintained by zakius). It keeps the familiar three-pane RSS
 reader and adds six colour palettes (light and dark), independent font sizes
 for the article, the headline list and the interface, a settings page rebuilt
 around a section sidebar with switches instead of Yes/No dropdowns, and a
