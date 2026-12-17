@@ -5,6 +5,8 @@
 define(function (require) {
     const BB = require("backbone");
     const dateUtils = require("helpers/dateUtils");
+    const safeHtml = require("helpers/safeHtml");
+    const Locale = require("modules/Locale");
 
     /**
      * Full view of one article (right column)
@@ -201,6 +203,7 @@ define(function (require) {
                 data.open = openEnclosure;
 
                 let content = "";
+                let contentFailed = false;
 
                 if (overrideView !== "") {
                     this.view = overrideView;
@@ -210,17 +213,22 @@ define(function (require) {
 
                 if (this.view === "feed") {
                     content = this.model.get("content");
-                } else {
-                    // const parsedContent = this.model.get('parsedContent');
-                    // if (this.view in parsedContent) {
-                    //     content = parsedContent[this.view];
-                    // } else {
-                    if (this.view === "mozilla") {
+                } else if (this.view === "mozilla") {
+                    // Fetching the original page can fail in a dozen ways
+                    // (offline, 403, a paywall, Readability giving up). Every
+                    // one of them used to escape as an unhandled rejection and
+                    // leave a blank pane with no explanation.
+                    try {
                         const response = await fetch(this.model.get("url"), {
                             method: "GET",
                             redirect: "follow", // manual, *follow, error
                             referrerPolicy: "no-referrer",
                         });
+                        if (!response.ok && response.status !== 0) {
+                            // Status 0 is a non-HTTP document (file://): it is
+                            // not an error, and FeedLoader treats it the same way.
+                            throw new Error("HTTP " + response.status);
+                        }
                         const websiteContent = await response.text();
 
                         const parser = new DOMParser();
@@ -232,14 +240,18 @@ define(function (require) {
                         if (this.model.get("url") !== modelUrl) {
                             return;
                         }
-                        content = new Readability(websiteDocument).parse()
-                            .content;
+                        const parsed = new Readability(websiteDocument).parse();
+                        content = (parsed && parsed.content) || "";
+                    } catch (error) {
+                        console.error(
+                            "Spindle: could not load the full article",
+                            error
+                        );
+                        content = "";
                     }
-                    // }
-                    // if (bg.settings.get('cacheParsedArticles') === 'true' && !(this.view in parsedContent)) {
-                    //     parsedContent[this.view] = content;
-                    //     this.model.set('parsedContent', parsedContent);
-                    // }
+                    if (!content) {
+                        contentFailed = true;
+                    }
                 }
                 const toRemove = browser.runtime.getURL("");
                 const re = new RegExp(toRemove, "g");
@@ -273,7 +285,7 @@ define(function (require) {
                                     require("text!templates/enclosureImage.html")
                                 );
                             const img = newEnclosure.querySelector("img");
-                            img.src = enclosureData.url;
+                            img.src = safeHtml.safeUrl(enclosureData.url);
                             img.alt = enclosureData.name;
                             break;
                         }
@@ -285,7 +297,7 @@ define(function (require) {
                                 );
                             const video = newEnclosure.querySelector("video");
                             video.querySelector("source").src =
-                                enclosureData.url;
+                                safeHtml.safeUrl(enclosureData.url);
                             video.querySelector("source").type =
                                 enclosureData.type;
                             break;
@@ -298,7 +310,7 @@ define(function (require) {
                                 );
                             const audio = newEnclosure.querySelector("audio");
                             audio.querySelector("source").src =
-                                enclosureData.url;
+                                safeHtml.safeUrl(enclosureData.url);
                             break;
                         }
                         case "youtube": {
@@ -307,28 +319,55 @@ define(function (require) {
                                 .createContextualFragment(
                                     require("text!templates/enclosureYoutubeCover.html")
                                 );
-                            const videoId = /^.*\/(.*)\?(.*)$/.exec(
-                                enclosureData.url
-                            )[1];
-
-                            const posterUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-                            const videoUrl = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1`;
-                            const cover =
-                                newEnclosure.querySelector(".youtube-cover");
-                            cover.style.backgroundImage = `url("${posterUrl}")`;
-
-                            cover.addEventListener("click", () => {
-                                const iframeEnclosure = document
+                            // The old greedy regex took "watch" out of
+                            // watch?v=ID, and threw on URLs without a query at
+                            // all (whole article render aborted).
+                            const videoId = (() => {
+                                let parsed = null;
+                                try {
+                                    parsed = new URL(enclosureData.url);
+                                } catch (error) {
+                                    return null;
+                                }
+                                const fromQuery = parsed.searchParams.get("v");
+                                if (fromQuery) {
+                                    return fromQuery;
+                                }
+                                const fromPath = /\/(?:embed|v|shorts)\/([^/?#]+)/.exec(parsed.pathname);
+                                return fromPath ? fromPath[1] : null;
+                            })();
+                            if (!videoId) {
+                                // Unknown YouTube shape (/live/ID, videoseries):
+                                // fall back to the general link enclosure instead
+                                // of an inert cover with no poster and no click.
+                                newEnclosure = document
                                     .createRange()
                                     .createContextualFragment(
-                                        require("text!templates/enclosureYoutube.html")
+                                        require("text!templates/enclosureGeneral.html")
                                     );
-                                const iframe =
-                                    iframeEnclosure.querySelector("iframe");
-                                iframe.src = videoUrl;
-                                cover.replaceWith(iframeEnclosure);
-                                iframeEnclosure.focus();
-                            });
+                                break;
+                            }
+
+                            // A YouTube embed cannot play inside the reader: the
+                            // extension origin sends no HTTP Referer, so YouTube
+                            // answers Error 153 (embedder.identity.missing.referrer).
+                            // The old inline player lived right here in the header
+                            // (not in the sandboxed article frame). The cover is
+                            // therefore a thumbnail linking to the watch page.
+                            const posterUrl = `https://i.ytimg.com/vi/${encodeURIComponent(
+                                videoId
+                            )}/hqdefault.jpg`;
+                            const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(
+                                videoId
+                            )}`;
+                            const cover =
+                                newEnclosure.querySelector(".youtube-cover");
+                            cover.href = safeHtml.safeUrl(watchUrl);
+                            cover.style.backgroundImage = `url("${posterUrl}")`;
+                            cover.setAttribute(
+                                "aria-label",
+                                Locale.translate("WATCH_ON_YOUTUBE")
+                            );
 
                             break;
                         }
@@ -341,9 +380,14 @@ define(function (require) {
                         }
                     }
 
-                    newEnclosure.querySelector("a").href = enclosureData.url;
-                    newEnclosure.querySelector("a").textContent =
-                        enclosureData.name;
+                    // The cover template has two anchors: prefer the summary
+                    // one explicitly so the order of the markup cannot make
+                    // this overwrite the cover link (and wipe its span).
+                    const link =
+                        newEnclosure.querySelector("summary a") ||
+                        newEnclosure.querySelector("a");
+                    link.href = safeHtml.safeUrl(enclosureData.url);
+                    link.textContent = enclosureData.name;
 
                     return newEnclosure;
                 }
@@ -370,7 +414,7 @@ define(function (require) {
                     const link = document.createElement("a");
                     link.target = "_blank";
                     link.tabindex = "-1";
-                    link.href = data.url ? data.url : "#";
+                    link.href = safeHtml.safeUrl(data.url) || "#";
                     link.textContent = data.title;
                     h1.appendChild(link);
                 } else {
@@ -396,23 +440,22 @@ define(function (require) {
                 };
 
                 const loadContent = () => {
-                    const body = frame.contentDocument.querySelector("body");
                     const articleUrl = this.model.get("url");
-                    const articleDomain = new URL(articleUrl).origin;
+                    // Older/imported rows can carry url '' or false; new URL()
+                    // threw there and the body never rendered.
+                    let articleDomain = "about:blank";
+                    try {
+                        articleDomain = new URL(articleUrl).origin;
+                    } catch (error) {
+                        articleDomain = "about:blank";
+                    }
 
                     let base = frame.contentDocument.querySelector("base");
                     base.href = articleDomain;
-                    const shouldInvertColors = bg.getBoolean("invertColors");
-                    if (shouldInvertColors) {
-                        body.classList.add("dark-theme");
-                    } else {
-                        body.classList.remove("dark-theme");
-                    }
 
                     frame.contentWindow.scrollTo(0, 0);
                     document.querySelector("#content").scrollTo(0, 0);
-                    frame.contentDocument.documentElement.style.fontSize =
-                        bg.settings.get("articleFontSize") + "%";
+                    this.applyArticleFontSize();
 
                     const contentElement =
                         frame.contentDocument.querySelector(
@@ -424,26 +467,44 @@ define(function (require) {
                     }
 
                     let fragment;
-                    switch (data.enclosure.medium) {
+                    // Feed markup is untrusted: strip scripts, handlers, frames,
+                    // forms and unsafe URLs before it becomes live DOM.
+                    const safeContent = safeHtml.sanitizeHtml(content);
+                    // Plain-text feeds have no block tags of their own: keep their
+                    // newlines, while HTML feeds must not turn every line of the
+                    // source markup into a blank line (that doubled paragraph gaps).
+                    const hasBlocks = /<(p|div|br|li|ul|ol|h[1-6]|blockquote|table|figure)\b/i.test(safeContent);
+                    contentElement.classList.toggle("plain-text", !hasBlocks);
+                    switch (data.enclosure ? data.enclosure.medium : null) {
                         case "youtube":
                             fragment = document
                                 .createRange()
                                 .createContextualFragment(
-                                    content.replace(/\r/g, "<br>")
+                                    safeContent.replace(/\r/g, "<br>")
                                 );
                             break;
                         default:
                             fragment = document
                                 .createRange()
-                                .createContextualFragment(content);
+                                .createContextualFragment(safeContent);
                     }
                     contentElement.appendChild(fragment);
+                    if (contentFailed) {
+                        const notice = frame.contentDocument.createElement("p");
+                        notice.className = "content-error";
+                        notice.textContent = Locale.translate(
+                            "FULL_ARTICLE_FAILED"
+                        );
+                        contentElement.appendChild(notice);
+                    }
 
                     frame.contentDocument.querySelector("#smart-rss-url").href =
-                        articleUrl;
-                    frame.contentDocument.querySelector(
-                        "#full-article-url"
-                    ).textContent = articleUrl;
+                        safeHtml.safeUrl(articleUrl);
+                    // The footer shows the link only: printing the raw URL under it
+                    // duplicated the same address as unclickable text.
+                    frame.contentDocument
+                        .querySelectorAll("#full-article-url, #smart-rss-url-text")
+                        .forEach((el) => el.remove());
 
                     const clickHandler = (event) => {
                         if (event.target.matches("a")) {
@@ -495,24 +556,35 @@ define(function (require) {
                         }
                     };
 
-                    frame.contentDocument.removeEventListener(
-                        "click",
-                        clickHandler
-                    );
+                    if (this._docClickHandler) {
+                        frame.contentDocument.removeEventListener(
+                            "click",
+                            this._docClickHandler
+                        );
+                    }
+                    this._docClickHandler = clickHandler;
                     frame.contentDocument.addEventListener(
                         "click",
-                        clickHandler
+                        this._docClickHandler
                     );
 
-                    frame.contentDocument.removeEventListener(
-                        "load",
-                        resizeFrame
-                    );
-                    frame.contentDocument.addEventListener("load", resizeFrame);
+                    if (this._docLoadHandler) {
+                        frame.contentDocument.removeEventListener(
+                            "load",
+                            this._docLoadHandler
+                        );
+                    }
+                    this._docLoadHandler = resizeFrame;
+                    frame.contentDocument.addEventListener("load", this._docLoadHandler);
 
                     if (typeof ResizeObserver !== "undefined") {
-                        const resizeObserver = new ResizeObserver(resizeFrame);
-                        resizeObserver.observe(frame.contentDocument.body);
+                        // One observer per render leaked: each article view kept
+                        // observing the OLD document's body forever.
+                        if (this._resizeObserver) {
+                            this._resizeObserver.disconnect();
+                        }
+                        this._resizeObserver = new ResizeObserver(resizeFrame);
+                        this._resizeObserver.observe(frame.contentDocument.body);
                     }
 
                     [
@@ -520,23 +592,9 @@ define(function (require) {
                             "img, picture, iframe, video, audio"
                         ),
                     ].forEach((element) => {
-                        if (
-                            element.src.startsWith(
-                                "https://www.youtube.com/watch?"
-                            )
-                        ) {
-                            element.src = element.src.replace(
-                                "https://www.youtube.com/watch?v=",
-                                "https://www.youtube-nocookie.com/embed/"
-                            );
-                            element.removeAttribute("allowfullscreen");
-                            element.removeAttribute("height");
-                            element.removeAttribute("width");
-                            element.setAttribute(
-                                "allowfullscreen",
-                                "allowfullscreen"
-                            );
-                        }
+                        // No more watch->embed rewrite: YouTube iframes were
+                        // stripped by the sanitizer anyway, and an embed cannot
+                        // play inside the sandboxed frame (see the cover link).
                         element.onload = resizeFrame;
                     });
                     resizeFrame();
@@ -550,6 +608,23 @@ define(function (require) {
             }, 50);
 
             return this;
+        },
+
+        /**
+         * The article lives in its own document: a percentage there resolves
+         * against the frame's default 16px, so the reader's UI scale never
+         * reached it. Compute from the already-scaled root instead:
+         * article size = UI size x Article font size.
+         */
+        applyArticleFontSize: function () {
+            const frame = document.querySelector('[name="sandbox"]');
+            const doc = frame && frame.contentDocument;
+            if (!doc || !doc.documentElement) {
+                return;
+            }
+            const uiRoot = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+            const scale = (parseFloat(bg.settings.get("articleFontSize")) || 100) / 100;
+            doc.documentElement.style.fontSize = uiRoot * scale + "px";
         },
 
         /**

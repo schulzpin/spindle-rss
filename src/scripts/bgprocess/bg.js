@@ -53,7 +53,7 @@ define(function (require) {
     }
 
     function onMessage(message) {
-        if (!message.hasOwnProperty("action")) {
+        if (!Object.prototype.hasOwnProperty.call(message, "action")) {
             return;
         }
 
@@ -78,14 +78,16 @@ define(function (require) {
                 let unsubscribedFound = 0;
                 if (settings.get("hideSubscribedFeeds") === "hide") {
                     feeds = feeds.filter((feed) => {
-                        const isFound = !sources.where({ url: feed.url })
-                            .length;
-                        if (isFound) {
+                        // Counters were swapped here: a feed already subscribed
+                        // was counted as subscribedFound only when it was NOT
+                        // found, which mis-drove showNewArticlesIcon.
+                        const subscribed = sources.where({ url: feed.url }).length > 0;
+                        if (subscribed) {
                             subscribedFound++;
                         } else {
                             unsubscribedFound++;
                         }
-                        return isFound;
+                        return !subscribed;
                     });
                 } else {
                     feeds = feeds.map((feed) => {
@@ -311,16 +313,19 @@ define(function (require) {
             : elementSetting;
     };
 
-    function fetchOne(tasks) {
+    function fetchOne(tasks, failures = []) {
         return new Promise((resolve) => {
             if (tasks.length === 0) {
-                resolve(true);
+                resolve(failures);
                 return;
             }
             const oneTask = tasks.shift();
             oneTask
-                .then(() => resolve(fetchOne(tasks)))
-                .catch(() => resolve(fetchOne(tasks)));
+                .then(() => resolve(fetchOne(tasks, failures)))
+                .catch((error) => {
+                    failures.push(error);
+                    resolve(fetchOne(tasks, failures));
+                });
         });
     }
 
@@ -341,12 +346,127 @@ define(function (require) {
         browser.runtime.reload();
     };
 
+    window.__detach = { log: [], removed: 0, errors: 0, lastError: null };
+
+    /**
+     * Drops the subscriptions a reader page left on the background objects.
+     *
+     * Subscriptions are cheap but never freed by themselves: the collections,
+     * their models and the counters model all live in the background page, so a
+     * closed tab keeps its handlers (and the views behind them) alive. Restarting
+     * the whole extension on tab close - the old workaround - also killed running
+     * downloads and made other open tabs lose their background.
+     *
+     * A handler registered with a view as its context, where that view's element
+     * belongs to the closing document, is ours to remove. Handlers registered
+     * without a context cannot be attributed and are left alone.
+     *
+     * @param doc {Document} document of the page that is going away
+     * @returns {Number} number of subscriptions removed
+     */
+    window.detachPage = function (doc) {
+        const collections = [settings, folders, sources, toolbars, items];
+        // Views subscribe on single models too (SourceView, ItemView, FolderView)
+        // and on the counters model (SpecialView). Those handlers live on the
+        // model rather than the collection and leak exactly the same way.
+        const subjects = collections.slice();
+        collections.forEach((collection) => {
+            if (collection.models) {
+                collection.models.forEach((model) => subjects.push(model));
+            }
+        });
+        subjects.push(info);
+
+        let removed = 0;
+        let errors = 0;
+
+        window.__detach.log.push({
+            when: Date.now(),
+            hasDoc: !!doc,
+            started: true,
+            subjects: subjects.length,
+        });
+        // Keep the journal bounded: it lives as long as the background page.
+        if (window.__detach.log.length > 20) {
+            window.__detach.log.splice(0, window.__detach.log.length - 20);
+        }
+
+        subjects.forEach((subject) => {
+            const events = subject._events || {};
+            Object.keys(events).forEach((eventName) => {
+                const handlers = events[eventName];
+                if (!Array.isArray(handlers)) {
+                    return; // 'all' and other special buckets are not per-view
+                }
+                handlers.slice().forEach((handler) => {
+                    const context = handler.context;
+                    if (!context) {
+                        return; // no view = we cannot tell which page it belongs to
+                    }
+                    let belongsToPage = false;
+                    try {
+                        const element = context.el;
+                        if (element) {
+                            const owner = element.ownerDocument;
+                            // Same document = this page. A null owner means the
+                            // element was already detached, so its page is gone.
+                            belongsToPage = owner === doc || owner === null;
+                        }
+                    } catch (error) {
+                        // "can't access dead object": the page is already gone.
+                        belongsToPage = true;
+                    }
+                    if (belongsToPage) {
+                        try {
+                            subject.off(eventName, handler.callback, context);
+                            removed++;
+                        } catch (error) {
+                            // Backbone cannot compare a dead context: drop the
+                            // entry straight out of the bucket instead.
+                            const list = subject._events
+                                ? subject._events[eventName]
+                                : null;
+                            const index = Array.isArray(list)
+                                ? list.indexOf(handler)
+                                : -1;
+                            if (index !== -1) {
+                                list.splice(index, 1);
+                                removed++;
+                            } else {
+                                errors++;
+                                window.__detach.lastError = String(error);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+
+        window.__detach.removed = removed;
+        window.__detach.errors = errors;
+        window.__detach.log.push({
+            when: Date.now(),
+            removed,
+            errors,
+        });
+        return removed;
+    };
+
     window.appStarted = new Promise((resolve) => {
         /**
          * Init
          */
 
-        fetchAll().then(function () {
+        fetchAll().then(function (failedCollections) {
+            window.collectionsIncomplete = failedCollections.length > 0;
+            if (window.collectionsIncomplete) {
+                console.error(
+                    "Spindle: failed to load " +
+                        failedCollections.length +
+                        " collection(s) from IndexedDB. Destructive cleanup is " +
+                        "disabled until the extension is reloaded."
+                );
+            }
             window.items.sort();
             /**
              * Load counters for specials
@@ -389,8 +509,70 @@ define(function (require) {
                 settings.save("version", 1);
             }
 
+            if (version < 2) {
+                // Until now the shipped defaults were "never", so an install
+                // holding those values never chose unlimited growth. Move it to
+                // the 60/30 retention; both knobs stay editable in the options.
+                if (!settings.get("autoremove")) {
+                    settings.save("autoremove", 60);
+                }
+                if (!settings.get("autoremovetrash")) {
+                    settings.save("autoremovetrash", 30);
+                }
+                settings.save("version", 2);
+            }
+
+            if (version < 3) {
+                // "Invert colors" was a CSS filter over the whole document;
+                // themes replaced it, and an inverted interface meant a dark one.
+                if (settings.get("invertColors")) {
+                    settings.save("theme", "coal");
+                }
+                settings.save("version", 3);
+            }
+
+            if (version < 4) {
+                // The day/night switch needs to remember one palette per mode:
+                // whatever the user runs today becomes their pick for that mode.
+                const currentTheme = settings.get("theme") || "frost";
+                const darkThemes = ["coal", "midnight", "dusk"];
+                if (darkThemes.includes(currentTheme)) {
+                    settings.save("themeDark", currentTheme);
+                } else {
+                    settings.save("themeLight", currentTheme);
+                }
+                settings.save("version", 4);
+            }
+
             browser.alarms.create("scheduler", {
                 periodInMinutes: 1,
+            });
+
+            // The trash is measured in days: sweeping it every minute was pure
+            // wake-ups. Once at startup and every 12 hours is plenty, and the
+            // startup pass is what retires a backlog right after an update.
+            const cleanTrash = () => {
+                const trashCleaningDelay = settings.get("autoremovetrash");
+                if (!trashCleaningDelay) {
+                    return;
+                }
+                const now = Date.now();
+                const trashCleaningDelayInMs =
+                    trashCleaningDelay * 1000 * 60 * 60 * 24;
+                items
+                    .where({ trashed: true, deleted: false })
+                    .forEach((item) => {
+                        if (
+                            now - item.get("trashedOn") >
+                            trashCleaningDelayInMs
+                        ) {
+                            item.markAsDeleted();
+                        }
+                    });
+            };
+
+            browser.alarms.create("trash-cleanup", {
+                periodInMinutes: 12 * 60,
             });
 
             browser.alarms.onAlarm.addListener((alarm) => {
@@ -398,25 +580,12 @@ define(function (require) {
                     if (!settings.get("disableAutoUpdate")) {
                         loader.downloadAll();
                     }
-                    const trashCleaningDelay = settings.get("autoremovetrash");
-                    if (trashCleaningDelay === 0) {
-                        return;
-                    }
-                    const now = Date.now();
-                    const trashCleaningDelayInMs =
-                        trashCleaningDelay * 1000 * 60 * 60 * 24;
-                    items
-                        .where({ trashed: true, deleted: false })
-                        .forEach((item) => {
-                            if (
-                                now - item.get("trashedOn") >
-                                trashCleaningDelayInMs
-                            ) {
-                                item.markAsDeleted();
-                            }
-                        });
+                } else if (alarm.name === "trash-cleanup") {
+                    cleanTrash();
                 }
             });
+
+            cleanTrash();
 
             /**
              * onclick:button -> open RSS

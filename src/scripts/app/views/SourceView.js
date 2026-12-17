@@ -1,12 +1,14 @@
 define([
-        'backbone', 'views/TopView', 'instances/contextMenus'
+        'backbone', 'views/TopView', 'instances/contextMenus', 'helpers/safeHtml', 'modules/icons'
     ],
-    function (BB, TopView, contextMenus) {
+    function (BB, TopView, contextMenus, safeHtml, icons) {
         return TopView.extend({
             className: 'sources-list-item source',
             list: null,
             initialize: function (opt, list) {
                 this.list = list;
+                this.el.setAttribute("role", "option");
+                this.el.setAttribute("aria-selected", "false");
                 this.model.on('change', this.render, this);
                 this.model.on('destroy', this.handleModelDestroy, this);
                 this.model.on('change:title', this.handleChangeTitle, this);
@@ -56,8 +58,12 @@ define([
                 }
 
 
-                if (this.model.get('folderID') !== '0') {
-                    this.el.dataset.inFolder = this.model.get('folderID');
+                // The feeds root comes both as "0" and as an empty string: the
+                // empty value used to land in data-in-folder="" and gave nesting
+                // indent to a feed that lies in no folder.
+                const folderID = this.model.get("folderID");
+                if (folderID && folderID !== "0") {
+                    this.el.dataset.inFolder = folderID;
                 } else {
                     this.el.hidden = false;
                     delete this.el.dataset.inFolder;
@@ -70,11 +76,12 @@ define([
                 }
                 const data = this.model.toJSON();
                 const fragment = document.createRange().createContextualFragment(this.template);
-                fragment.querySelector('.source-icon.icon').src = data.favicon;
+                fragment.querySelector('.source-icon.icon').src = safeHtml.safeUrl(data.favicon);
                 fragment.querySelector('.source-title').textContent = data.title;
                 fragment.querySelector('.source-counter').textContent = data.count;
+                icons.applyTo(fragment);
                 this.el.appendChild(fragment);
-                this.el.href = data.base;
+                this.el.href = safeHtml.safeUrl(data.base);
 
                 if (bg.sourceToFocus === this.model.get('id')) {
                     setTimeout(function () {

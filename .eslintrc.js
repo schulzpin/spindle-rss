@@ -89,7 +89,6 @@ module.exports = {
         Animation: true,
         Locale: true,
         dateUtils: true,
-        escapeHtml: true,
         stripTags: true,
 
         // Models and collections

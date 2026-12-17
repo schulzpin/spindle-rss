@@ -3,6 +3,45 @@
  * @submodule modules/RSSParser
  */
 define(['he'], function (he) {
+
+    /**
+     * Drops a URL that carries an executable or local scheme.
+     *
+     * The previous guard was `/^(javascript:\.)/`, which requires a dot after
+     * the colon and therefore never matched a real payload like
+     * `javascript:alert(1)`. Whitespace and control characters are stripped
+     * first because `java\tscript:` is a working bypass.
+     *
+     * `file:` and non-image `data:` are refused as well: a feed has no business
+     * pointing the reader at the local filesystem, and a `data:text/html` link
+     * is a page, not an enclosure.
+     *
+     * @param address {String} URL taken from a feed
+     * @returns {String} the URL, or "" when it is not safe to use
+     */
+    function stripUnsafeUrl(address) {
+        const raw = String(address || '');
+        // Whitespace and control characters are dropped before the protocol is
+        // checked: "java\tscript:" and "java\u0000script:" are working bypasses.
+        let normalized = '';
+        for (let i = 0; i < raw.length; i++) {
+            const code = raw.charCodeAt(i);
+            const isControl =
+                code <= 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+            if (!isControl) {
+                normalized += raw[i];
+            }
+        }
+        normalized = normalized.toLowerCase();
+        if (/^(javascript|vbscript|file):/.test(normalized)) {
+            return '';
+        }
+        if (/^data:/.test(normalized) && !/^data:image\//.test(normalized)) {
+            return '';
+        }
+        return raw;
+    }
+
     class RSSParser {
 
         getLink() {
@@ -44,7 +83,7 @@ define(['he'], function (he) {
                 }
             }
 
-            return address.replace(/^(javascript:\.)/, '');
+            return stripUnsafeUrl(address);
         }
 
         getSourceTitle() {
@@ -189,7 +228,7 @@ define(['he'], function (he) {
 
         getEnclosure(enclosureNode, title) {
             let enclosure = {};
-            enclosure.url = enclosureNode.hasAttribute('url') ? enclosureNode.getAttribute('url').replace(/^(javascript:\.)/, '') : '';
+            enclosure.url = enclosureNode.hasAttribute('url') ? stripUnsafeUrl(enclosureNode.getAttribute('url')) : '';
             enclosure.name = he.decode(enclosureNode.hasAttribute('url') ? enclosure.url.substring(enclosure.url.lastIndexOf('/') + 1) : title);
             enclosure.type = enclosureNode.hasAttribute('type') ? enclosureNode.getAttribute('type') : '';
             enclosure.medium = enclosureNode.hasAttribute('medium') ? enclosureNode.getAttribute('medium') : this.getMediumFromType(enclosure.type, enclosure.name);
@@ -356,6 +395,10 @@ define(['he'], function (he) {
             this.source = source;
         }
     }
+
+    // Exposed for the Feedly proxy path, which builds article URLs itself and
+    // used to put them into IndexedDB without the scheme check.
+    RSSParser.stripUnsafeUrl = stripUnsafeUrl;
 
     return RSSParser;
 });

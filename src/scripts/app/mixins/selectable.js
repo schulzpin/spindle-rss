@@ -1,5 +1,19 @@
 define(function () {
 
+    /**
+     * Rows are listbox options: the DOM class and the ARIA state have to move
+     * together, or a screen reader announces a selection that is not there.
+     */
+    function setSelected(element, on) {
+        if (!element) {
+            return;
+        }
+        element.classList[on ? "add" : "remove"]("selected");
+        if (element.getAttribute("role") === "option") {
+            element.setAttribute("aria-selected", on ? "true" : "false");
+        }
+    }
+
     return {
         selectedItems: [],
         selectPivot: null,
@@ -9,7 +23,9 @@ define(function () {
 
             const sibling = relation === 'previous' ? 'previousElementSibling' : 'nextElementSibling';
 
-            const selector = (e.selectUnread ? '.unread' : '.' + this.itemClass) + ':not([hidden])';
+            // Search hides rows with the `.hidden` class, not the attribute, and
+            // the keyboard must not land on a row the user cannot see.
+            const selector = (e.selectUnread ? '.unread' : '.' + this.itemClass) + ':not([hidden]):not(.hidden)';
             let siblingElement;
             let currentElement;
             if (e.selectUnread && this.selectPivot) {
@@ -44,31 +60,48 @@ define(function () {
             this.selectSibling(e, 'previous');
         },
         select: function (view, e = {}, forceSelect = false) {
-            if ((!e.shiftKey && !e.ctrlKey) || (e.shiftKey && !this.selectPivot)) {
+            // A pivot hidden by the search filter must not anchor a shift range:
+            // it would be selected and hit by batch actions while invisible.
+            const pivotHidden =
+                !!this.selectPivot &&
+                !!this.selectPivot.el &&
+                (this.selectPivot.el.hidden ||
+                    this.selectPivot.el.classList.contains('hidden') ||
+                    !this.selectPivot.el.isConnected);
+            if ((!e.shiftKey && !e.ctrlKey) || (e.shiftKey && (!this.selectPivot || pivotHidden))) {
                 this.selectedItems = [];
                 this.selectPivot = view;
                 const selectedItems = this.el.querySelectorAll('.selected');
                 Array.from(selectedItems).forEach((element) => {
-                    element.classList.remove('selected');
+                    setSelected(element, false);
                 });
 
                 if (!window || !window.frames) {
-                    bg.logs.add({message: 'Event duplication bug! Clearing events now...'});
-                    bg.sources.trigger('clear-events', -1);
+                    console.warn('Event duplication bug! Clearing events now...');
+                    // -1 matched no handler (handlers check `id === tabID`);
+                    // pass this page's own id so the stale listeners go away.
+                    if (window && window.tabID) {
+                        bg.sources.trigger('clear-events', window.tabID);
+                    }
                     return;
                 }
 
                 setTimeout(() => {
+                    // A feed change can detach the view before the pick runs.
+                    if (view.el.parentNode !== this.el || (e.currentIsRemoved &&
+                        (!view.el.classList.contains('last-selected') || !this.selectedItems.includes(view)))) {
+                        return;
+                    }
                     this.trigger('pick', view, e);
                 }, 0);
 
-            } else if (e.shiftKey && this.selectPivot) {
+            } else if (e.shiftKey && this.selectPivot && !pivotHidden) {
                 const selectedItems = this.el.querySelectorAll('.selected');
                 Array.from(selectedItems).forEach((element) => {
-                    element.classList.remove('selected');
+                    setSelected(element, false);
                 });
                 this.selectedItems = [this.selectPivot];
-                this.selectedItems[0].el.classList.add('selected');
+                setSelected(this.selectedItems[0].el, true);
 
                 if (this.selectedItems[0] !== view) {
                     const element = this.selectedItems[0].el;
@@ -79,7 +112,13 @@ define(function () {
                     if (currentIndex < viewIndex) {
                         let sibling = element.nextElementSibling;
                         while (sibling) {
-                            if (sibling.classList.contains('date-group')) {
+                            // Rows hidden by search must not enter the range:
+                            // batch delete/pin would act on invisible articles.
+                            if (
+                                sibling.classList.contains('date-group') ||
+                                sibling.hidden ||
+                                sibling.classList.contains('hidden')
+                            ) {
                                 sibling = sibling.nextElementSibling;
                                 continue;
                             }
@@ -92,7 +131,11 @@ define(function () {
                     } else {
                         let sibling = viewElement.nextElementSibling;
                         while (sibling) {
-                            if (sibling.classList.contains('date-group')) {
+                            if (
+                                sibling.classList.contains('date-group') ||
+                                sibling.hidden ||
+                                sibling.classList.contains('hidden')
+                            ) {
                                 sibling = sibling.nextElementSibling;
                                 continue;
                             }
@@ -104,7 +147,7 @@ define(function () {
                         }
                     }
                     siblings.forEach((element) => {
-                        element.classList.add('selected');
+                        setSelected(element, true);
                         this.selectedItems.push(element.view);
                     });
 
@@ -112,12 +155,15 @@ define(function () {
 
                 if (forceSelect === true) {
                     setTimeout(function () {
+                        if (view.el.parentNode !== this.el) {
+                            return;
+                        }
                         this.trigger('pick', view, e);
                     }.bind(this), 0);
                 }
 
             } else if (e.ctrlKey && view.el.classList.contains('selected')) {
-                view.el.classList.remove('selected');
+                setSelected(view.el, false);
                 view.el.classList.remove('last-selected');
                 this.selectPivot = null;
                 this.selectedItems.splice(this.selectedItems.indexOf(view), 1);
@@ -132,7 +178,7 @@ define(function () {
             }
             if (!this.selectedItems[0] || this.selectedItems[0] !== view) {
                 this.selectedItems.push(view);
-                view.el.classList.add('selected');
+                setSelected(view.el, true);
             }
             view.el.classList.add('last-selected');
         },

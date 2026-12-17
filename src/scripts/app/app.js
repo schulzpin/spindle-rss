@@ -9,6 +9,7 @@ define([
     "layouts/ArticlesLayout",
     "layouts/ContentLayout",
     "staticdb/shortcuts",
+    "modules/themes",
 ], function (
     comm,
     Layout,
@@ -16,10 +17,37 @@ define([
     FeedsLayout,
     ArticlesLayout,
     ContentLayout,
-    shortcuts
+    shortcuts,
+    themes
 ) {
-    document.documentElement.style.fontSize =
-        bg.settings.get("uiFontSize") + "%";
+    document.documentElement.lang = (typeof bg !== "undefined" && bg.settings ? bg.settings.get("lang") : null) || "en";
+
+    function applyUiFontSize() {
+        const size =
+            (typeof bg !== "undefined" && bg.settings ? bg.settings.get("uiFontSize") : 100) || 100;
+        document.documentElement.style.fontSize = size + "%";
+        // The article iframe is a separate document and has to be told again.
+        applyArticleFontSize();
+    }
+
+    function applyArticleFontSize() {
+        if (window.app && app.content && app.content.content && app.content.content.applyArticleFontSize) {
+            app.content.content.applyArticleFontSize();
+        }
+    }
+
+    /**
+     * The article list has its own scale: the UI setting covers toolbars and
+     * sidebars, but a dense list of headlines is read at its own size.
+     */
+    function applyListFontSize() {
+        const size =
+            (typeof bg !== "undefined" && bg.settings ? bg.settings.get("listFontSize") : 100) || 100;
+        document.documentElement.style.setProperty("--list-font-size", size + "%");
+    }
+
+    applyUiFontSize();
+    applyListFontSize();
 
     document.addEventListener("contextmenu", function (event) {
         if (
@@ -47,27 +75,27 @@ define([
         customStyleTag.textContent = userStyle;
     }
 
-    function changeInvertColors() {
-        const shouldInvertColors = bg.getBoolean("invertColors");
-        const body = document.querySelector("body");
-        if (shouldInvertColors) {
-            body.classList.add("dark-theme");
-        } else {
-            body.classList.remove("dark-theme");
-        }
+    /**
+     * The theme is a set of the same photonic variables main.css paints with,
+     * so one call re-colours the whole reader. The article lives in an iframe,
+     * which is a separate document with its own copy of those variables.
+     */
+    function currentThemeId() {
+        return (typeof bg !== "undefined" && bg.settings && bg.settings.get("theme")) || themes.defaultId;
+    }
+
+    function applyTheme() {
+        themes.apply(document, currentThemeId());
         const frame = document.querySelector('[name="sandbox"]');
-        if (!frame) {
-            return;
+        if (frame && frame.contentDocument && frame.contentDocument.documentElement) {
+            themes.apply(frame.contentDocument, currentThemeId());
         }
-        const frameBody = frame.contentDocument.querySelector("body");
-        if (!frameBody) {
-            return;
-        }
-        if (shouldInvertColors) {
-            frameBody.classList.add("dark-theme");
-        } else {
-            frameBody.classList.remove("dark-theme");
-        }
+    }
+
+    function changeInvertColors() {
+        // Kept as a name the rest of the code may still call: inverting is gone,
+        // themes replace it.
+        applyTheme();
     }
 
     function onMessage(message) {
@@ -99,6 +127,16 @@ define([
         if (darkStyleTag) {
             darkStyleTag.setAttribute("href", darkStylePath);
         }
+
+        // A freshly loaded frame starts with the default palette: re-apply ours.
+        applyTheme();
+        // The article frame keeps one document for the whole session and is
+        // re-filled on every click, so this is only a safety net for a frame
+        // that navigates on its own (see SandboxView).
+        if (!frame.dataset.themeHooked) {
+            frame.dataset.themeHooked = "1";
+            frame.addEventListener("load", applyTheme);
+        }
     }
 
     const app = (window.app = new (Layout.extend({
@@ -120,11 +158,22 @@ define([
             });
 
             bg.settings.on("change:layout", this.handleLayoutChange, this);
+            // Contexts are required for detachPage to recognise the page: a
+            // handler without a context can't be matched to the closed tab.
+            bg.settings.on("change:theme", applyTheme, this);
+            bg.settings.on("change:listFontSize", applyListFontSize, this);
+            bg.settings.on("change:uiFontSize", applyUiFontSize, this);
+            bg.settings.on("change:articleFontSize", applyArticleFontSize, this);
             bg.sources.on("clear-events", this.handleClearEvents, this);
+            applyTheme();
         },
         handleClearEvents: function (id) {
             if (!window || id === tabID) {
                 bg.settings.off("change:layout", this.handleLayoutChange, this);
+                bg.settings.off("change:theme", applyTheme, this);
+                bg.settings.off("change:listFontSize", applyListFontSize, this);
+                bg.settings.off("change:uiFontSize", applyUiFontSize, this);
+                bg.settings.off("change:articleFontSize", applyArticleFontSize, this);
                 bg.sources.off("clear-events", this.handleClearEvents, this);
             }
         },
@@ -236,11 +285,14 @@ define([
             }
         },
     }))());
-    if (typeof browser !== "undefined") {
-        window.addEventListener("unload", () => {
-            bg.reloadExt();
-        });
-    }
+    /**
+     * Release this page's subscriptions when the tab goes away.
+     * Restarting the whole extension here (the old behaviour) killed running
+     * download workers and left other open reader tabs with a dead `window.bg`.
+     */
+    window.addEventListener("pagehide", () => {
+        bg.detachPage(document);
+    });
 
     document.addEventListener("keydown", app.handleKeyDown);
 

@@ -11,9 +11,9 @@ define([], function () {
             actions: ['articles:markAllAsRead', 'articles:update', 'articles:undelete', 'articles:delete', '!dynamicSpace', 'articles:toggleShowOnlyUnread', 'articles:search']
         },
         {
-            version: 2,
+            version: 3,
             region: 'content',
-            actions: ['content:mark', 'content:delete', '!dynamicSpace', 'content:changeView', 'content:showConfig']
+            actions: ['content:mark', 'content:delete', '!dynamicSpace', 'content:changeView', 'content:toggleTheme', 'content:showConfig']
         }
     ];
 });

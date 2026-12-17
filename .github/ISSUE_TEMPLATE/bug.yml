@@ -1,0 +1,52 @@
+name: Bug report
+description: Something went wrong in Spindle
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. For security problems please use Security → Report a vulnerability instead of a public issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: firefox
+    attributes:
+      label: Firefox version
+      placeholder: "e.g. 142.0"
+    validations:
+      required: true
+  - type: input
+    id: spindle
+    attributes:
+      label: Spindle version
+      description: Bottom of the settings page (Settings → About) or about:debugging.
+      placeholder: "e.g. 2.26.18"
+    validations:
+      required: true
+  - type: textarea
+    id: feed
+    attributes:
+      label: Feed details (optional)
+      description: |
+        For feed-specific bugs: the feed URL, or a trimmed snapshot of the article/feed state.
+        Remove passwords and tokens before pasting.
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots / console output (optional)
+      description: Drag images here. For console errors, open the reader tab's DevTools console.

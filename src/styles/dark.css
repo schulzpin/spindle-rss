@@ -1,13 +1,11 @@
-body.dark-theme:not(#smart-rss-article-body) {
-  -webkit-filter: invert(1);
-}
-
-body.dark-theme :not(.special) .source-icon,
-body.dark-theme#smart-rss-article-body img,
-body.dark-theme#smart-rss-article-body video,
-body.dark-theme#smart-rss-article-body iframe,
-body.dark-theme .enclosure img,
-body.dark-theme .enclosure iframe
-{
-  -webkit-filter: invert(1);
-}
+/*
+ * Legacy file.
+ *
+ * The old "dark theme" was `filter: invert(1)` over the whole document: it also
+ * inverted article images, turned the red startup error cyan and fought with
+ * every colour the feeds brought. Real palettes now live in
+ * src/scripts/app/modules/themes.js and are applied as CSS variables.
+ *
+ * The file stays because rss.html, options.html and rss_content.html link it;
+ * keeping it also keeps those links harmless if a build is stale.
+ */

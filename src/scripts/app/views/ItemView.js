@@ -3,8 +3,8 @@
  * @submodule views/ItemView
  */
 define([
-    'backbone', 'helpers/dateUtils', 'instances/contextMenus', 'helpers/stripTags', 'text!templates/itemView.html'
-], function (BB, dateUtils, contextMenus, stripTags, itemTemplate) {
+    'backbone', 'helpers/dateUtils', 'instances/contextMenus', 'helpers/stripTags', 'helpers/safeHtml', 'text!templates/itemView.html'
+], function (BB, dateUtils, contextMenus, stripTags, safeHtml, itemTemplate) {
 
     /**
      * View of one article item in article list
@@ -47,8 +47,9 @@ define([
         initialize: function (opt, list) {
             this.multiple = opt.model.multiple;
             this.list = list;
-            // this.el.setAttribute('draggable', 'true');
             this.el.view = this;
+            this.el.setAttribute("role", "option");
+            this.el.setAttribute("aria-selected", "false");
             this.setEvents();
         },
 
@@ -121,7 +122,10 @@ define([
             }
 
             let article = this.model.toJSON();
-            article.datetime = new Date(article.date).toISOString();
+            // Imported/legacy rows can hold a missing or invalid date;
+            // toISOString() throws RangeError and the row stops rendering.
+            const parsedDate = new Date(article.date);
+            article.datetime = isNaN(parsedDate.getTime()) ? new Date(0).toISOString() : parsedDate.toISOString();
             article.date = this.getItemDate(article.date);
             if (this.multiple) {
                 const source = bg.sources.find({id: this.model.get('sourceID')});
@@ -131,7 +135,7 @@ define([
                 }
                 article.author = article.sourceTitle !== article.author ? article.sourceTitle + ' - ' + article.author : article.author;
             }
-            this.el.setAttribute('href', article.url);
+            this.el.setAttribute('href', safeHtml.safeUrl(article.url));
             if (bg.getBoolean('showFullHeadline')) {
                 this.el.classList.add('full-headline');
             } else {
@@ -145,6 +149,12 @@ define([
 
             const fragment = document.createRange().createContextualFragment(itemTemplate);
             const itemPin = fragment.querySelector('.item-pin');
+            // Keyboard and screen-reader reachable: the app also has a hotkey,
+            // but a focused row must be usable on its own.
+            itemPin.setAttribute('role', 'button');
+            itemPin.setAttribute('tabindex', '0');
+            itemPin.setAttribute('aria-pressed', article.pinned ? 'true' : 'false');
+            itemPin.setAttribute('aria-label', 'Pin article');
             const icon = itemPin.querySelector('.icon');
             if (typeof article.favicon !== 'undefined') {
                 icon.src = article.favicon;

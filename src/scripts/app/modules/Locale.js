@@ -2,7 +2,7 @@
  * @module App
  * @submodule modules/Locale
  */
-const nl = bg.settings.get('lang') || 'en';
+const nl = (typeof bg !== "undefined" && bg.settings && bg.settings.get("lang")) || "en";
 define(['../../nls/' + nl, '../../nls/en'], function (lang, en) {
 
     /**

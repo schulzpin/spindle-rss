@@ -12,6 +12,12 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
         }
 
         if (model === settings) {
+            if (settings.get("badgeMode") === "sources") {
+                // "sources" is driven by list-feeds; clear the old number now
+                // instead of leaving the unread/unvisited badge until then.
+                browser.browserAction.setBadgeText({ text: "" });
+                return;
+            }
             if (settings.get("badgeMode") === "unread") {
                 info.off("change:allCountUnvisited", handleAllCountChange);
                 info.on("change:allCountUnread", handleAllCountChange);
@@ -25,6 +31,13 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
         }
 
         info.badgeTimeout = setTimeout(function () {
+            // badgeMode "sources" is driven by the found-feeds counter in
+            // bg.js (list-feeds); writing allCountUnread here overwrote it
+            // on every article change.
+            if (settings.get("badgeMode") === "sources") {
+                info.badgeTimeout = null;
+                return;
+            }
             let val;
             if (settings.get("badgeMode") === "unread") {
                 val =
@@ -64,6 +77,23 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
         },
         badgeTimeout: null,
         refreshSpecialCounters: function () {
+            // Sources first: change:count/change:countAll listeners adjust
+            // info by (new - previous), so writing the totals before the
+            // sources would subtract the same delta twice.
+            sources.forEach(function (source) {
+                source.set({
+                    count: items.where({
+                        trashed: false,
+                        sourceID: source.id,
+                        unread: true,
+                    }).length,
+                    countAll: items.where({
+                        trashed: false,
+                        sourceID: source.id,
+                    }).length,
+                });
+            });
+
             this.set({
                 allCountUnread: items.where({
                     trashed: false,
@@ -94,20 +124,6 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
                     deleted: false,
                     pinned: true,
                 }).length,
-            });
-
-            sources.forEach(function (source) {
-                source.set({
-                    count: items.where({
-                        trashed: false,
-                        sourceID: source.id,
-                        unread: true,
-                    }).length,
-                    countAll: items.where({
-                        trashed: false,
-                        sourceID: source.id,
-                    }).length,
-                });
             });
 
             folders.forEach(function (folder) {
@@ -176,7 +192,7 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
                     trashCountTotal: info.get("trashCountTotal") - trashAll,
                     pinnedCountUnread:
                         info.get("pinnedCountUnread") - pinnedUnread,
-                    pinnedCountTotal: info.get("pinnedCountAll") - pinnedAll,
+                    pinnedCountTotal: info.get("pinnedCountTotal") - pinnedAll,
                 });
 
                 if (source.get("folderID")) {
@@ -215,6 +231,20 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
                         ) {
                             source.save("hasNew", false);
                         }
+                    }
+
+                    // Pinned badge read "N unread in Pinned" never followed
+                    // mark-as-read: this handler was the only place that could
+                    // keep pinnedCountUnread in sync.
+                    if (
+                        model.get("pinned") === true &&
+                        model.get("deleted") !== true
+                    ) {
+                        info.set({
+                            pinnedCountUnread:
+                                info.get("pinnedCountUnread") +
+                                (model.get("unread") === true ? 1 : -1),
+                        });
                     }
                 } else if (!model.get("deleted")) {
                     info.set({
@@ -279,10 +309,13 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
                             info.get("pinnedCountTotal") +
                             (model.get("trashed") ? -1 : 1) *
                                 (model.get("pinned") ? 1 : 0),
+                        // Unread pinned rows only: a trashed read pinned item
+                        // used to move the unread counter too.
                         pinnedCountUnread:
                             info.get("pinnedCountUnread") +
                             (model.get("trashed") ? -1 : 1) *
-                                (model.get("pinned") ? 1 : 0),
+                                (model.get("pinned") ? 1 : 0) *
+                                (model.get("unread") === true ? 1 : 0),
                     });
                 }
             });
@@ -299,6 +332,15 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
             });
 
             items.on("change:pinned", function (model) {
+                // A row that was ALREADY trashed or deleted is not in the pinned
+                // counters any more (change:trashed took it out), so unpinning
+                // it there must not subtract again. Judge the previous state:
+                // markAsDeleted() on a LIVE pinned row flips trashed, deleted
+                // and pinned in one save, and change:trashed skips the pinned
+                // block for deleted rows - this handler is its only decrement.
+                if (model.previous("trashed") || model.previous("deleted")) {
+                    return;
+                }
                 const change = model.previous("pinned") ? -1 : 1;
                 info.set({
                     pinnedCountTotal: info.get("pinnedCountTotal") + change,
@@ -374,39 +416,37 @@ define(["backbone", "modules/Animation"], function (BB, animation) {
                 });
             });
 
+            const isRealFolderId = (value) => value !== undefined && value !== null && value !== "" && value !== 0 && value !== "0";
+
             sources.on("change:folderID", function (source) {
                 let folder;
-                if (source.get("folderID")) {
+                if (isRealFolderId(source.get("folderID"))) {
                     folder = folders.findWhere({ id: source.get("folderID") });
-                    if (!folder) {
-                        return;
+                    if (folder) {
+                        folder.set({
+                            count: folder.get("count") + source.get("count"),
+                            countAll:
+                                folder.get("countAll") + source.get("countAll"),
+                        });
                     }
-
-                    folder.set({
-                        count: folder.get("count") + source.get("count"),
-                        countAll:
-                            folder.get("countAll") + source.get("countAll"),
-                    });
                 }
 
-                if (source.previous("folderID")) {
+                if (isRealFolderId(source.previous("folderID"))) {
                     folder = folders.findWhere({
                         id: source.previous("folderID"),
                     });
-                    if (!folder) {
-                        return;
+                    if (folder) {
+                        folder.set({
+                            count: Math.max(
+                                folder.get("count") - source.get("count"),
+                                0
+                            ),
+                            countAll: Math.max(
+                                folder.get("countAll") - source.get("countAll"),
+                                0
+                            ),
+                        });
                     }
-
-                    folder.set({
-                        count: Math.max(
-                            folder.get("count") - source.get("count"),
-                            0
-                        ),
-                        countAll: Math.max(
-                            folder.get("countAll") - source.get("countAll"),
-                            0
-                        ),
-                    });
                 }
             });
         },

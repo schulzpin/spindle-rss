@@ -43,6 +43,7 @@ define(['backbone', 'preps/indexeddb'], function (BB) {
             hoursFormat: '24h',
             articleFontSize: '100',
             uiFontSize: '100',
+            listFontSize: '100', // headline list scale, relative to uiFontSize
             disableDateGroups: false,
             badgeMode: 'disabled',
             circularNavigation: true,
@@ -63,9 +64,12 @@ define(['backbone', 'preps/indexeddb'], function (BB) {
             selectFirstArticle: true,
             selectAllFeeds: true,
             openEnclosure: false,
-            autoremove: false,
+            autoremove: 60, // days; 0 = never. Old items are trashed, not wiped
             autoremovesetting: 'KEEP_UNREAD',
-            autoremovetrash: 0,
+            autoremovetrash: 30, // days a trashed item is kept before it is wiped
+            theme: 'frost', // active palette, see modules/themes.js
+            themeLight: 'frost', // which light palette the day/night switch returns to
+            themeDark: 'coal', // which dark palette the day/night switch returns to
             openNewTab: 'background',
             userStyle: '',
             defaultStyle: ':root {\n' +

@@ -79,7 +79,8 @@ define([
                 'click .articles-list-item': 'handleClick',
                 'mouseup .articles-list-item': 'handleMouseUp',
                 'dblclick .articles-list-item': 'handleItemDblClick',
-                'mousedown .item-pin,.item-pinned': 'handleClickPin'
+                'mousedown .item-pin,.item-pinned': 'handleClickPin',
+                'keydown .item-pin': 'handlePinKeyDown',
             },
 
             /**
@@ -121,6 +122,18 @@ define([
             },
 
             /**
+             * Enter/Space on the focused pin does what a click does, so the
+             * button role is not a lie for keyboard users.
+             */
+            handlePinKeyDown: function (event) {
+                if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") {
+                    return;
+                }
+                event.preventDefault();
+                this.handleClickPin(event);
+            },
+
+            /**
              * Calls necessary select methods
              * @method handleMouseUp
              * @triggered on mouse up on article
@@ -136,6 +149,10 @@ define([
              * @method initialize
              */
             initialize: function () {
+                // Rows are role="option"; the container has to say it is a listbox.
+                this.el.setAttribute("role", "listbox");
+                this.el.setAttribute("aria-multiselectable", "true");
+                this.el.setAttribute("aria-label", "Articles");
                 if (typeof browser !== 'undefined') {
                     this.prefetcher = document.createElement('link');
                     this.prefetcher.rel = 'preload';
@@ -145,7 +162,15 @@ define([
                 }
 
 
-                bg.items.on('reset', this.addItems, this);
+                // Backbone calls listeners with (collection, options): pass only
+                // the collection so `multiple` is not an options object. Kept on
+                // the instance so handleClearEvents can unsubscribe.
+                this.onItemsReset = function (collection) {
+                    // Backbone passes the collection; renderBlock indexes items[i],
+                    // so hand it the models array.
+                    this.addItems(collection.models || collection);
+                }.bind(this);
+                bg.items.on('reset', this.onItemsReset, this);
                 bg.items.on('add', this.addItem, this);
                 bg.items.on('sort', this.handleSort, this);
                 bg.items.on('search', this.handleSearch, this);
@@ -171,11 +196,13 @@ define([
              * @param view {views/ItemView}
              */
             handlePick: function (view) {
-                if (!view.model.collection) {
+                if (!view.model.collection || view.el.parentNode !== this.el ||
+                    !this.selectedItems.includes(view) || !view.el.classList.contains('last-selected')) {
                     // This shouldn't usually happen
                     // It might happen when source is deleted and created in the same tick
                     return;
                 }
+                this.pickedModel = view.model;
                 app.trigger('select:' + this.el.id, {action: 'new-select', value: view.model.id});
 
                 if (view.model.get('unread') && bg.getBoolean('readOnVisit')) {
@@ -272,13 +299,14 @@ define([
              */
             handleClearEvents: function (id) {
                 if (window === null || id === tabID) {
-                    bg.items.off('reset', this.addItems, this);
+                    bg.items.off('reset', this.onItemsReset);
                     bg.items.off('add', this.addItem, this);
                     bg.items.off('sort', this.handleSort, this);
                     bg.items.off('search', this.handleSearch, this);
 
                     bg.sources.off('destroy', this.handleSourcesDestroy, this);
                     bg.sources.off('clear-events', this.handleClearEvents, this);
+                    bg.settings.off('change', this.onSettingsChange, this);
                 }
             },
 
@@ -299,12 +327,22 @@ define([
              * @param view {views/ItemView}
              */
             selectAfterDelete: function (view) {
-                const children = Array.from(this.el.children);
-                const length = children.length;
-                if (children[length - 1].view === view) {
-                    this.selectPrev({currentIsRemoved: true});
+                const selector = '.' + this.itemClass + ':not([hidden]):not(.hidden)';
+                let target = view.el.nextElementSibling;
+                while (target && !target.matches(selector)) {
+                    target = target.nextElementSibling;
+                }
+                if (!target) {
+                    target = view.el.previousElementSibling;
+                    while (target && !target.matches(selector)) {
+                        target = target.previousElementSibling;
+                    }
+                }
+                if (target && target.view) {
+                    this.select(target.view, {currentIsRemoved: true});
+                    target.focus();
                 } else {
-                    this.selectNextSelectable({currentIsRemoved: true});
+                    app.trigger('no-items:' + this.el.id);
                 }
             },
 
@@ -317,17 +355,13 @@ define([
              */
             inCurrentData: function (item) {
                 const feeds = this.currentData.feeds;
-                if (!feeds.length) {
-                    if (!this.currentData.filter) {
-                        return true;
-                    } else if (item.query(this.currentData.filter)) {
-                        return true;
-                    }
-                } else if (feeds.indexOf(item.get('sourceID')) >= 0) {
-                    return true;
+                if (this.unreadOnly && !item.get('unread')) {
+                    return false;
                 }
-
-                return false;
+                if (!item.query(this.currentData.filter || {trashed: false})) {
+                    return false;
+                }
+                return !!this.currentData.name || feeds.includes(item.get('sourceID'));
             },
 
             /**
@@ -337,42 +371,82 @@ define([
              */
             addItem: function (item) {
                 //Don't add newly fetched items to middle column, when they shouldn't be
-                if (!this.inCurrentData(item)) {
+                const pending = this.pendingSelection && this.pendingSelection.models.includes(item);
+                if (!item.collection || item.get('deleted') ||
+                    !item.query(this.currentData.filter || {trashed: false}) ||
+                    (!this.inCurrentData(item) && !(pending && this.unreadOnly && !item.get('unread') &&
+                        (!!this.currentData.name || this.currentData.feeds.includes(item.get('sourceID')))))) {
+                    return false;
+                }
+                if (this.views.some((view) => view.model === item || (item.id !== undefined && item.id !== null && view.model.id === item.id))) {
                     return false;
                 }
 
-                let after = null;
-                [
-                    ...document
-                        .querySelectorAll('#article-list .articles-list-item, #article-list .date-group')
-                ]
-                    .some((itemEl) => {
-                        if (bg.items.comparator(itemEl.view.model, item) === 1) {
-                            after = itemEl;
+                // The first row that sorts below the newcomer is the anchor; the
+                // newcomer goes BEFORE it. Group headers are deliberately not
+                // anchors: their `date` is a Date in some branches and a number
+                // in others, so the item comparator stringifies both and compares
+                // text, never time — a header would land the row in a random
+                // slot. A header for a new section is added right after, above
+                // the row.
+                let before = null;
+                [...this.el.querySelectorAll('.' + this.itemClass)]
+                    .some((row) => {
+                        // Positive, not strictly 1: localeCompare is allowed to
+                        // return any positive number, and a stricter check would
+                        // miss the anchor and drop the row to the very bottom.
+                        if (bg.items.comparator(row.view.model, item) > 0) {
+                            before = row;
                             return true;
                         }
+                        return false;
                     });
 
                 const view = new ItemView({model: item}, this);
+                const groupsOn = !bg.getBoolean('disableDateGroups') && bg.settings.get('sortBy') === 'date';
+                let anchor = before;
 
-                if (!after) {
+                // A new section must start above the header of the section it
+                // precedes, not between that header and its first article.
+                // Without this, a week-old feed that suddenly gets a fresh item
+                // ends up with TODAY between LAST WEEK's header and its rows.
+                if (groupsOn && before) {
+                    const group = Group.getGroup(item.get('date'));
+                    if (!groups.get(group.groupKey)) {
+                        const previous = before.previousElementSibling;
+                        if (previous && previous.classList.contains('date-group')) {
+                            anchor = previous;
+                        }
+                    }
+                }
+
+                if (!anchor) {
                     view.render();
                     this.views.push(view);
                     this.el.insertAdjacentElement('beforeend', view.el);
-                    if (this.selectedItems.length === 0 && bg.getBoolean('selectFirstArticle')) {
+                    // Nothing to restore (first load, or a rebuild with no
+                    // selection to keep): pick the first row immediately so the
+                    // reading pane never sits empty while the rest renders.
+                    // While a selection is being restored, stay out of the way.
+                    if (!this.pendingSelection && this.selectedItems.length === 0 && bg.getBoolean('selectFirstArticle')) {
                         this.select(view);
                     }
                 } else {
-                    // is this block even executed?
-                    after.insertAdjacentElement('afterend', view.render().el);
-                    const indexElement = after.view instanceof ItemView ? after : after.nextElementSibling;
-                    const index = indexElement ? this.views.indexOf(indexElement.view) : -1;
-                    this.views.splice(index, 0, view);
+                    anchor.insertAdjacentElement('beforebegin', view.render().el);
+                    // Keep this.views in the same order as the DOM: without the
+                    // guard, a missing anchor (splice(-1)) put the row second to
+                    // last and the finalize step auto-selected the wrong row.
+                    const index = this.views.indexOf(before.view);
+                    if (index < 0) {
+                        this.views.push(view);
+                    } else {
+                        this.views.splice(index, 0, view);
+                    }
                 }
 
-                if (!bg.getBoolean('disableDateGroups') && bg.settings.get('sortBy') === 'date') {
+                if (groupsOn) {
                     const group = Group.getGroup(item.get('date'));
-                    if (!groups.findWhere({title: group.title})) {
+                    if (!groups.get(group.groupKey)) {
                         groups.add(new Group(group), {before: view.el});
                     }
                 }
@@ -398,7 +472,17 @@ define([
              * @param items {Backbone.Collection} bg.Items
              * @param multiple
              */
-            addItems: function (items, multiple = false) {
+            addItems: function (items, multiple = false, preserveSelection = false) {
+                const renderId = ++this.currentRenderId;
+                const previousSelection = preserveSelection && (this.pendingSelection || {
+                    models: this.selectedItems.map((view) => view.model),
+                    pivot: this.selectPivot && this.selectPivot.model,
+                    last: (this.el.querySelector('.last-selected') || {}).view
+                });
+                if (previousSelection && previousSelection.last && previousSelection.last.model) {
+                    previousSelection.last = previousSelection.last.model;
+                }
+                this.pendingSelection = previousSelection && previousSelection.models.length ? previousSelection : null;
                 groups.reset();
                 /**
                  * Select removal
@@ -407,11 +491,18 @@ define([
                 while (this.el.firstChild) {
                     this.el.removeChild(this.el.firstChild);
                 }
+                this.views.forEach((view) => view.clearEvents());
+                this.views = [];
 
                 this.selectPivot = null;
 
                 const length = items.length;
                 if (length === 0) {
+                    this.pendingSelection = null;
+                    this.pickedModel = null;
+                    // Empty list: tell the reading pane as well, otherwise it
+                    // keeps showing the article of the feed we just left.
+                    app.trigger("no-items:" + this.el.id);
                     return;
                 }
                 const that = this;
@@ -425,13 +516,64 @@ define([
                     while (internalCounter !== 100 && startingPoint + internalCounter !== length) {
                         const item = items[startingPoint + internalCounter];
                         if (!item) {
-                            break;
+                            // A hole must not stall the block: skip it and keep
+                            // counting so the render still completes.
+                            internalCounter++;
+                            continue;
                         }
                         item.multiple = multiple;
                         that.addItem(item, true);
                         internalCounter++;
                     }
                     if (startingPoint + internalCounter === length) {
+                        // Restore is idempotent: rows may already be marked while
+                        // the blocks were streaming in, so rebuild the list from
+                        // the surviving views instead of trusting the count.
+                        if (that.pendingSelection && that.pickedModel &&
+                            that.selectedItems.some((view) => view.model === that.pickedModel)) {
+                            // The user picked a row while the blocks were still
+                            // streaming. That choice wins over the snapshot,
+                            // otherwise the reader would be dragged back.
+                            that.pendingSelection = null;
+                        }
+                        if (that.pendingSelection) {
+                            const pending = that.pendingSelection;
+                            that.selectedItems = that.views.filter((view) => pending.models.includes(view.model));
+                            that.selectedItems.forEach((view) => {
+                                view.el.classList.add('selected');
+                                if (view.el.getAttribute('role') === 'option') {
+                                    view.el.setAttribute('aria-selected', 'true');
+                                }
+                            });
+                            that.views.forEach((view) => view.el.classList.remove('last-selected'));
+                            // The pane keeps whatever it was showing. Prefer that
+                            // article as the anchor: after "select all" or a
+                            // shift-range the last row is not what is being read,
+                            // and moving `last-selected` there without a pick
+                            // would desync the list from the pane.
+                            const shown = that.pickedModel
+                                ? that.selectedItems.find((view) => view.model === that.pickedModel)
+                                : null;
+                            const last = shown ||
+                                that.selectedItems.find((view) => view.model === pending.last) ||
+                                that.selectedItems[0];
+                            if (last) {
+                                last.el.classList.add('last-selected');
+                                that.selectPivot = that.selectedItems.find((view) => view.model === pending.pivot) || last;
+                                if (last.model !== that.pickedModel) {
+                                    that.trigger('pick', last, {});
+                                }
+                            }
+                        }
+                        that.pendingSelection = null;
+                        if (!that.selectedItems.length) {
+                            if (that.views.length && bg.getBoolean('selectFirstArticle')) {
+                                that.select(that.views[0]);
+                            } else {
+                                that.pickedModel = null;
+                                app.trigger('no-items:' + that.el.id);
+                            }
+                        }
                         if (document.querySelector('input[type="search"]').value !== '') {
                             app.actions.execute('articles:search');
                         }
@@ -439,8 +581,7 @@ define([
                     }
                     window.requestIdleCallback(renderBlock.bind(this, renderId, startingPoint + internalCounter));
                 };
-                this.currentRenderId = Date.now();
-                window.requestIdleCallback(renderBlock.bind(this, this.currentRenderId, 0));
+                window.requestIdleCallback(renderBlock.bind(this, renderId, 0));
             },
 
             /**
@@ -453,7 +594,6 @@ define([
                     app.articles.toolbar.showItems('articles:update');
                     app.articles.toolbar.hideItems('articles:undelete');
                     document.querySelector('#context-undelete').hidden = true;
-                    // document.querySelector('#context-undelete').classList.add('hidden');
                 }
 
                 this.currentData = {
@@ -471,6 +611,22 @@ define([
              * @param data {Object} data object received from feed list
              */
             handleNewSelected: function (data) {
+                const selectionKey = JSON.stringify({
+                    feeds: (data.feeds || []).slice().sort(),
+                    name: data.name || null,
+                    filter: data.filter ? Object.keys(data.filter).sort().map((key) => [key, data.filter[key]]) : null,
+                    unreadOnly: !!this.unreadOnly,
+                    multiple: !!data.multiple
+                });
+                const currentKey = JSON.stringify({
+                    feeds: (this.currentData.feeds || []).slice().sort(),
+                    name: this.currentData.name || null,
+                    filter: this.currentData.filter ? Object.keys(this.currentData.filter).sort().map((key) => [key, this.currentData.filter[key]]) : null,
+                    unreadOnly: !!this.unreadOnly,
+                    multiple: !!this.currentData.multiple
+                });
+                const preserveSelection = (this.selectionKey || currentKey) === selectionKey;
+                this.selectionKey = selectionKey;
                 this.clearOnSelect();
                 this.currentData = data;
 
@@ -483,11 +639,14 @@ define([
                 }
                 const items = searchIn.filter((item) => {
                     if (!item.get('unread') && this.unreadOnly) {
-                        return false;
+                        const selected = this.pendingSelection ? this.pendingSelection.models : this.selectedItems.map((view) => view.model);
+                        if (!preserveSelection || !selected.includes(item)) {
+                            return false;
+                        }
                     }
                     return data.name || data.feeds.includes(item.get('sourceID'));
                 }, this);
-                this.addItems(items, data.multiple);
+                this.addItems(items, data.multiple, preserveSelection);
             },
 
 
@@ -599,21 +758,42 @@ define([
              * @param view {views/ItemView} Destroyed article view
              */
             destroyItem: function (view) {
+                if (this.nextFrameStore.includes(view)) {
+                    return;
+                }
                 this.nextFrameStore.push(view);
                 if (!this.nextFrame) {
                     this.nextFrame = requestAnimationFrame(() => {
-                        const lastView = this.nextFrameStore[this.nextFrameStore.length - 1];
-                        this.selectAfterDelete(lastView);
-                        for (let i = 0, j = this.nextFrameStore.length - 1; i < j; i++) {
-                            this.destroyItemFrame(this.nextFrameStore[i]);
-                        }
-
-                        this.destroyItemFrame(lastView);
-
+                        const pending = this.nextFrameStore;
                         this.nextFrame = null;
                         this.nextFrameStore = [];
-
-
+                        const active = pending.filter((item) => item.el.parentNode === this.el);
+                        const lastSelected = this.el.querySelector('.last-selected');
+                        const selected = this.selectedItems.find((item) =>
+                            active.includes(item) && (!lastSelected || item.el === lastSelected)
+                        );
+                        if (selected) {
+                            active.forEach((item) => { item.el.hidden = true; });
+                            const survivor = this.selectedItems.find((item) =>
+                                item.el.parentNode === this.el && !item.el.hidden &&
+                                !item.el.classList.contains('hidden') && !active.includes(item)
+                            );
+                            if (survivor) {
+                                selected.el.classList.remove('last-selected');
+                                survivor.el.classList.add('last-selected');
+                                this.selectPivot = survivor;
+                                setTimeout(() => {
+                                    if (survivor.el.parentNode === this.el &&
+                                        survivor.el.classList.contains('last-selected') &&
+                                        this.selectedItems.includes(survivor)) {
+                                        this.trigger('pick', survivor, {});
+                                    }
+                                }, 0);
+                            } else {
+                                this.selectAfterDelete(selected);
+                            }
+                        }
+                        pending.forEach((item) => this.destroyItemFrame(item));
                     });
                 }
             },
@@ -640,6 +820,9 @@ define([
                 const selectedItemIndex = this.selectedItems.indexOf(view);
                 if (selectedItemIndex >= 0) {
                     this.selectedItems.splice(selectedItemIndex, 1);
+                }
+                if (this.selectPivot === view) {
+                    this.selectPivot = null;
                 }
                 const viewIndex = this.views.indexOf(view);
                 if (viewIndex >= 0) {

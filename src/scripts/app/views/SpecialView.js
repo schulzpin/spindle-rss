@@ -1,5 +1,5 @@
-define(['views/TopView', 'text!templates/specialView.html'],
-    function (TopView, specialView) {
+define(['views/TopView', 'text!templates/specialView.html', 'modules/icons'],
+    function (TopView, specialView, icons) {
         return TopView.extend({
             className: 'sources-list-item special',
             /*events: {
@@ -19,6 +19,8 @@ define(['views/TopView', 'text!templates/specialView.html'],
             },
             initialize: function () {
                 this.el.view = this;
+                this.el.setAttribute("role", "option");
+                this.el.setAttribute("aria-selected", "false");
                 if (this.model.get('onReady')) {
                     this.model.get('onReady').call(this);
                 }
@@ -90,7 +92,19 @@ define(['views/TopView', 'text!templates/specialView.html'],
                 }
 
                 const fragment = document.createRange().createContextualFragment(specialView);
-                fragment.querySelector('.source-icon').src = '/images/' + data.icon;
+                // Known icons become a themed mask; anything else (the app logo)
+                // falls back to the PNG so the brand mark survives.
+                const iconEl = fragment.querySelector('.source-icon');
+                const vector = icons.match(data.icon);
+                if (vector) {
+                    iconEl.style.setProperty('--icon', 'url("' + vector + '")');
+                    iconEl.classList.add('vector-icon');
+                } else {
+                    const img = document.createElement('img');
+                    img.className = 'source-icon';
+                    img.src = '/images/' + data.icon;
+                    iconEl.replaceWith(img);
+                }
                 fragment.querySelector('.source-title').textContent = data.title;
                 fragment.querySelector('.source-counter').textContent = data.count;
                 this.el.appendChild(fragment);

@@ -3,9 +3,9 @@
  * @submodule views/FolderView
  */
 define([
-        'backbone', 'views/TopView', 'instances/contextMenus'
+        'backbone', 'views/TopView', 'instances/contextMenus', 'modules/icons'
     ],
-    function (BB, TopView, contextMenus) {
+    function (BB, TopView, contextMenus, icons) {
 
         /**
          * View for Folder in feed list
@@ -24,8 +24,8 @@ define([
             className: 'sources-list-item folder',
 
             template: `<div class="folder-arrow"></div>
-            <img src="/images/folder.png" class="source-icon closed"/>
-            <img src="/images/folder_opened.png" class="source-icon opened"/>
+            <span class="source-icon closed" data-vector="folder.png"></span>
+            <span class="source-icon opened" data-vector="folder_opened.png"></span>
             <div class="source-title"><%- title %></div>
             <div class="source-counter"><%- count %></div>`,
 
@@ -76,6 +76,8 @@ define([
             initialize: function (opt, list) {
                 this.list = list;
                 this.el.view = this;
+                this.el.setAttribute("role", "option");
+                this.el.setAttribute("aria-selected", "false");
 
                 this.model.on('destroy', this.handleModelDestroy, this);
                 this.model.on('change', this.render, this);
@@ -187,6 +189,7 @@ define([
                 const fragment = document.createRange().createContextualFragment(this.template);
                 fragment.querySelector('.source-title').textContent = data.title;
                 fragment.querySelector('.source-counter').textContent = data.count;
+                icons.applyTo(fragment);
                 this.el.appendChild(fragment);
 
 

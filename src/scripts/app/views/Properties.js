@@ -48,7 +48,6 @@ define([
                     if (folderId === '0') {
                         this.current.unset('folderID');
                     }
-                    // this.render();
                 } else {
                     let iterator = [];
                     if (this.current instanceof bg.Folder) {
@@ -132,13 +131,17 @@ define([
                 const isFolder = this.current instanceof bg.Folder;
                 const listOfSources = isFolder ? bg.sources.where({folderID: this.current.id}) : this.current;
 
+                const first = listOfSources[0];
+
                 const params = {
                     updateEveryDiffers: false,
                     autoremoveDiffers: false,
                     folderIdDiffers: false,
-                    firstUpdate: listOfSources[0].get('updateEvery'),
-                    firstAutoremove: listOfSources[0].get('autoremove'),
-                    firstFolderId: listOfSources[0].get('folderID')
+                    // An empty folder has no sources: dereferencing [0] here
+                    // used to throw as soon as properties were opened for it.
+                    firstUpdate: first ? first.get('updateEvery') : false,
+                    firstAutoremove: first ? first.get('autoremove') : false,
+                    firstFolderId: first ? first.get('folderID') : false
                 };
 
 

@@ -1,6 +1,6 @@
-# Smart-RSS Build System
+# Spindle build system
 
-This document explains the build system for Smart-RSS.
+This document explains the build system for Spindle (a fork of Smart RSS).
 
 ## Overview
 

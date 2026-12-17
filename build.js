@@ -9,6 +9,7 @@ const {
     existsSync,
     readFileSync,
     writeFileSync,
+    rmSync,
 } = require("fs");
 const { execSync } = require("child_process");
 const semver = require("semver");
@@ -69,6 +70,10 @@ const copyFiles = () => {
     const srcDir = join(__dirname, "src");
     const distDir = join(__dirname, "dist");
 
+    // Rebuild from scratch: without this, a file deleted from src keeps living
+    // in dist and ends up in the packaged extension.
+    rmSync(distDir, { recursive: true, force: true });
+
     // Ensure dist directory exists
     ensureDirectoryExists(distDir);
 
@@ -94,17 +99,18 @@ const stripComments = () => {
     const filesList = scan(root);
 
     const multilineComment = /^[\t\s]*\/\*\*?[^!][\s\S]*?\*\/[\r\n]/gm;
-    const specialComments = /^[\t\s]*\/\*!\*?[^!][\s\S]*?\*\/[\r\n]/gm;
     const singleLineComment = /^[\t\s]*(\/\/)[^\n\r]*[\n\r]/gm;
 
     filesList.forEach((filePath) => {
         if (!filePath.endsWith(".js")) {
             return;
         }
+        // `/*! ... */` blocks are licence headers of the bundled libraries.
+        // They used to be stripped by a separate "specialComments" pattern,
+        // which is why dist shipped jQuery without its copyright notice.
         const contents = readFileSync(filePath, "utf8")
             .replace(multilineComment, "")
-            .replace(singleLineComment, "")
-            .replace(specialComments, "");
+            .replace(singleLineComment, "");
 
         writeFileSync(filePath, contents);
     });

@@ -1,4 +1,4 @@
-define(['backbone'], function (BB) {
+define(['backbone', 'modules/icons'], function (BB, icons) {
     return BB.View.extend({
         tagName: 'div',
         className: 'button',
@@ -7,7 +7,6 @@ define(['backbone'], function (BB) {
                 this.el.classList.remove('active');
                 if (action.get('state')) {
                     if (bg.getBoolean(action.get('state'))) {
-                        console.log(action.get('state'), bg.getBoolean(action.get('state')));
                         this.el.classList.add('active');
                     }
                 }
@@ -15,7 +14,15 @@ define(['backbone'], function (BB) {
 
             const action = app.actions.get(this.model.get('actionName'));
             if (action.get('icon')) {
-                this.el.style.background = 'url("/images/' + action.get('icon') + '") no-repeat center center';
+                // A vector icon is drawn as a mask so it takes its colour from
+                // the theme; unknown names keep the upstream PNG.
+                const vector = icons.match(action.get('icon'));
+                if (vector) {
+                    this.el.style.setProperty('--icon', 'url("' + vector + '")');
+                    this.el.classList.add('vector');
+                } else {
+                    this.el.style.background = 'url("/images/' + action.get('icon') + '") no-repeat center center';
+                }
             }
             if (action.get('glyph')) {
                 this.el.textContent = action.get('glyph');
@@ -27,7 +34,7 @@ define(['backbone'], function (BB) {
             updateButtonState();
             this.el.view = this;
 
-            bg.settings.on('change', updateButtonState);
+            bg.settings.on("change", updateButtonState, this);
         }
     });
 });

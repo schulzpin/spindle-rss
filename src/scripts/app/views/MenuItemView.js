@@ -1,4 +1,4 @@
-define(['backbone'], function (BB) {
+define(['backbone', 'modules/icons'], function (BB, icons) {
     return BB.View.extend({
         tagName: 'div',
         className: 'context-menu-item',
@@ -16,12 +16,22 @@ define(['backbone'], function (BB) {
                 this.el.removeChild(this.el.firstChild);
             }
 
-            const fragment = document.createRange().createContextualFragment('<img class="context-menu-icon" alt="" src=""/>' + this.model.get('title'));
-            this.el.appendChild(fragment);
-
-            if (this.model.get('icon')) {
-                this.el.querySelector('img').setAttribute('src', '/images/' + this.model.get('icon'));
+            const fragment = document.createRange().createContextualFragment('<span class="context-menu-icon"></span>');
+            const iconEl = fragment.querySelector('.context-menu-icon');
+            const iconName = this.model.get('icon');
+            const vector = iconName ? icons.match(iconName) : null;
+            if (vector) {
+                iconEl.style.setProperty('--icon', 'url("' + vector + '")');
+                iconEl.classList.add('vector-icon');
+            } else if (iconName) {
+                // Unknown icon: keep the upstream PNG rather than showing nothing.
+                const img = document.createElement('img');
+                img.className = 'context-menu-icon';
+                img.src = '/images/' + iconName;
+                iconEl.replaceWith(img);
             }
+            this.el.appendChild(fragment);
+            this.el.appendChild(document.createTextNode(this.model.get('title')));
             return this;
         },
         handleClick: function (e) {

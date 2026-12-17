@@ -1,8 +1,8 @@
 {
-    "name": "smartrss",
-    "version": "2.0.0",
-    "description": "RSS Reader",
-    "homepage": "https://github.com/zakius/Smart-RSS",
+    "name": "spindle-rss",
+    "version": "0.1.0",
+    "description": "A calm RSS reader (unofficial fork of Smart RSS)",
+    "homepage": "https://github.com/schulzpin/spindle-rss",
     "devDependencies": {
         "@types/firefox-webext-browser": "^120.0.4",
         "adm-zip": "^0.5.16",
@@ -19,16 +19,18 @@
         "release:major": "node build.js release major",
         "watch": "node build.js watch",
         "bump-version": "node build.js bump-version",
-        "lint": "eslint src/"
+        "smoke": "node tools/smoke/run.js",
+        "lint": "eslint src/",
+        "package-amo": "node tools/build-amo.js"
     },
     "repository": {
         "type": "git",
-        "url": "git://github.com/zakius/Smart-RSS.git"
+        "url": "git://github.com/schulzpin/spindle-rss.git"
     },
-    "author": "zakius",
+    "author": "schulzpin",
     "license": "MIT",
     "bugs": {
-        "url": "https://github.com/zakius/Smart-RSS/issues"
+        "url": "https://github.com/schulzpin/spindle-rss/issues"
     },
     "engines": {
         "node": ">=12.0.0"

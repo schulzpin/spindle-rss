@@ -1,6 +1,5 @@
 define(function () {
     const millisecondsInDay = 86400000;
-    const unixUtcOffset = (new Date).getTimezoneOffset() * 60000;
     const zeroPad = function (num) {
         if (num < 10) {
             num = '0' + num;
@@ -8,7 +7,8 @@ define(function () {
         return num;
     };
     const toTwelveHoursFormat = function (hours) {
-        return hours % 12;
+        // 12 must stay 12: `hours % 12` printed noon as "0:30".
+        return hours % 12 || 12;
     };
 
     // All methods accept correct values for single argument variant of Date constructor
@@ -17,7 +17,10 @@ define(function () {
     return {
         unixutc: function (date) {
             const _date = new Date(date);
-            return _date.getTime() - unixUtcOffset;
+            // getTimezoneOffset() depends on the date (DST), so it is read per
+            // call: a value captured when the module loaded is off by an hour
+            // for every date in the other half of the year.
+            return _date.getTime() - _date.getTimezoneOffset() * 60000;
         },
         getWeekOfYear: function (date) {
             const _date = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
@@ -104,7 +107,8 @@ define(function () {
                     case 'G':
                         return _date.getTimezoneOffset();
                     case 'a':
-                        return _date.getHours() > 12 ? 'PM' : 'AM';
+                        // 12:00-12:59 is PM; `> 12` made noon report "AM".
+                        return _date.getHours() >= 12 ? 'PM' : 'AM';
                     default:
                         return '';
                 }

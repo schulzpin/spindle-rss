@@ -196,7 +196,7 @@ define([
         displaySystemNotification() {
             browser.notifications.create({
                 type: "basic",
-                title: "Smart RSS",
+                title: "Spindle",
                 message: "New articles found",
             });
         }
@@ -234,18 +234,7 @@ define([
         }
 
         workersFinished() {
-            // IF DOWNLOADING FINISHED, DELETE ITEMS WITH DELETED SOURCE (should not really happen)
-            const sourceIDs = sources.pluck("id");
-            let foundSome = false;
-            items.toArray().forEach((item) => {
-                if (sourceIDs.indexOf(item.get("sourceID")) === -1) {
-                    item.destroy();
-                    foundSome = true;
-                }
-            });
-            if (foundSome) {
-                info.refreshSpecialCounters();
-            }
+            this.cleanOrphanedItems();
             if (this.itemsDownloaded) {
                 this.handleNotifications();
             }
@@ -257,6 +246,28 @@ define([
             this.loaders = [];
             this.sourcesLoading = [];
             animation.stop();
+        }
+
+        /**
+         * Deletes articles whose source is gone (should not really happen).
+         * Destructive, so it only runs when the source list is known to be complete:
+         * a failed or partial collection fetch must never be read as "source deleted".
+         */
+        cleanOrphanedItems() {
+            if (window.collectionsIncomplete || sources.length === 0) {
+                return;
+            }
+            const sourceIDs = sources.pluck("id");
+            let foundSome = false;
+            items.toArray().forEach((item) => {
+                if (sourceIDs.indexOf(item.get("sourceID")) === -1) {
+                    item.destroy();
+                    foundSome = true;
+                }
+            });
+            if (foundSome) {
+                info.refreshSpecialCounters();
+            }
         }
 
         sourceLoaded(model) {

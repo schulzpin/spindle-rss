@@ -27,8 +27,7 @@ define(["helpers/stripTags", "modules/Locale", "controllers/comm"], function (
         },
         feeds: {
             toggleShowOnlyUnread: {
-                // icon: 'icon16.png',
-                glyph: "📰",
+                icon: "unread.png",
                 state: "showOnlyUnreadSources",
                 title: L.TOGGLE_SHOW_ONLY_UNREAD,
                 fn: function () {
@@ -121,11 +120,16 @@ define(["helpers/stripTags", "modules/Locale", "controllers/comm"], function (
                     }
                     selectedFeeds.forEach(function (source) {
                         bg.items
-                            .where({ sourceID: source.get("id") })
+                            .where({
+                                sourceID: source.get("id"),
+                                pinned: false,
+                                trashed: false,
+                            })
                             .forEach(function (item) {
                                 item.destroy();
                             });
                     });
+                    bg.info.refreshSpecialCounters();
                     app.actions.execute("feeds:update");
                 },
             },
@@ -405,8 +409,7 @@ define(["helpers/stripTags", "modules/Locale", "controllers/comm"], function (
                 },
             },
             toggleShowOnlyUnread: {
-                // icon: 'icon16.png',
-                glyph: "📰",
+                icon: "unread.png",
                 state: "defaultToUnreadOnly",
                 title: L.DEFAULT_TO_UNREAD_ONLY,
                 fn: function () {
@@ -724,9 +727,11 @@ define(["helpers/stripTags", "modules/Locale", "controllers/comm"], function (
                         }
                     } else if (articleList.currentData.filter) {
                         bg.items
-                            .where(articleList.specialFilter)
+                            .where(articleList.currentData.filter)
                             .forEach(function (item) {
-                                item.save({ unread: false, visited: true });
+                                if (item.get("unread") === true) {
+                                    item.save({ unread: false, visited: true });
+                                }
                             });
                     }
                 },
@@ -898,6 +903,20 @@ define(["helpers/stripTags", "modules/Locale", "controllers/comm"], function (
 
                         contentView.model.trash();
                     }
+                },
+            },
+            toggleTheme: {
+                title: L.SWITCH_THEME,
+                icon: "theme.png",
+                fn: function () {
+                    const themes = require("modules/themes");
+                    const active = bg.settings.get("theme") || themes.defaultId;
+                    const current = themes.list.find((item) => item.id === active) || themes.list[0];
+                    const target =
+                        current.mode === "dark"
+                            ? bg.settings.get("themeLight") || "frost"
+                            : bg.settings.get("themeDark") || "coal";
+                    bg.settings.save("theme", target);
                 },
             },
             showConfig: {

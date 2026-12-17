@@ -8,13 +8,15 @@ define(function () {
             async function getFaviconAddress(source) {
                 const baseUrl = new URL(source.get('base'));
                 return new Promise((resolve, reject) => {
-                    if (settings.get('faviconSource') === 'duckduckgo') {
-                        resolve('https://icons.duckduckgo.com/ip3/' + baseUrl.host + '.ico');
+                    if (settings.get("faviconSource") === "duckduckgo") {
+                        // Callers .map() the result, so both external providers
+                        // must resolve an ARRAY, not a bare string.
+                        resolve(["https://icons.duckduckgo.com/ip3/" + baseUrl.host + ".ico"]);
                         return;
                     }
 
-                    if (settings.get('faviconsSource') === 'google') {
-                        resolve('https://www.google.com/s2/favicons?domain=' + baseUrl.host);
+                    if (settings.get("faviconSource") === "google") {
+                        resolve(["https://www.google.com/s2/favicons?domain=" + baseUrl.host]);
                         return;
                     }
 
@@ -100,7 +102,14 @@ define(function () {
     function toDataURI(favicon) {
         return new Promise((resolve, reject) => {
             if (favicon.startsWith('data')) {
-                resolve(favicon);
+                // Same shape as the XHR branch: FeedLoader reads
+                // response.favicon / response.faviconExpires, and a bare string
+                // here made it store undefined (favicon wiped, never refetched).
+                resolve({
+                    favicon: favicon,
+                    faviconExpires: Math.round(Date.now() / 1000) + 60 * 60 * 24 * 7,
+                });
+                return;
             }
             const xhr = new window.XMLHttpRequest();
             xhr.responseType = 'arraybuffer';
@@ -123,6 +132,7 @@ define(function () {
                 const imageDataUri = getImageData(xhr);
                 if (!imageDataUri) {
                     reject('[modules/toDataURI] Not an image on: ' + favicon);
+                    return;
                 }
 
                 const expiresHeader = xhr.getResponseHeader('expires');
@@ -150,12 +160,18 @@ define(function () {
 
     function getImageData(xhr) {
         const type = xhr.getResponseHeader('content-type');
-        if (!~type.indexOf('image') || xhr.response.byteLength < 10) {
+        // A missing header used to throw inside onloadend, leaving the promise
+        // pending and the loader waiting on it forever.
+        if (!type || type.indexOf('image') === -1 || !xhr.response || xhr.response.byteLength < 10) {
             return;
         }
 
         const array = new Uint8Array(xhr.response);
-        const raw = String.fromCharCode.apply(null, array);
+        // apply() overflows the stack on real favicons; chunk it.
+        let raw = '';
+        for (let i = 0; i < array.length; i += 0x8000) {
+            raw += String.fromCharCode.apply(null, array.subarray(i, i + 0x8000));
+        }
 
         return 'data:' + type + ';base64,' + btoa(raw);
     }

@@ -26,9 +26,20 @@ define(['backbone', 'helpers/dateUtils', 'modules/Locale'], function (BB, dateUt
              * @type Integer
              * @default 0
              */
-            date: 0
+            date: 0,
+
+            /**
+             * Identity of the group, namespaced per branch ("d12345", "w2026-23",
+             * "m2026-2", "y2025"). Two branches could otherwise produce equal
+             * values - the first Monday of a month is both "last week" and "1st of
+             * the month" - and a title alone merges March 2025 with March 2026.
+             * @attribute groupKey
+             * @type String
+             * @default ""
+             */
+            groupKey: ""
         },
-        idAttribute: 'date'
+        idAttribute: "groupKey"
     });
 
     /**
@@ -36,7 +47,7 @@ define(['backbone', 'helpers/dateUtils', 'modules/Locale'], function (BB, dateUt
      * @method getGroup
      * @static
      * @param date {Integer|Date}
-     * @return {Object} Object contaning title & date attributes
+     * @return {Object} Object contaning title, date and groupKey attributes
      */
     Group.getGroup = (function () {
         const days = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -73,42 +84,49 @@ define(['backbone', 'helpers/dateUtils', 'modules/Locale'], function (BB, dateUt
             if (difference >= 0) {
                 return {
                     title: Locale.TODAY.toUpperCase(),
-                    date: dateUtils.addDays(todayMidnight, 5000) // 5000 = make sure "today" is the first element in list
+                    date: dateUtils.addDays(todayMidnight, 5000), // 5000 = make sure "today" is the first element in list
+                    groupKey: "d" + itemDaysSinceEpoch
                 };
             }
             if (difference === -1) {
                 return {
                     title: Locale.YESTERDAY.toUpperCase(),
-                    date: todayMidnight
+                    date: todayMidnight,
+                    groupKey: "d" + itemDaysSinceEpoch
                 };
             }
             if (itemDateWeekOfYear === (currentWeekOfYear) && difference >= -7) {
                 return {
                     title: Locale[days[itemDate.getDay()]].toUpperCase(),
-                    date: dateUtils.addDays(itemMidnight, 1)
+                    date: dateUtils.addDays(itemMidnight, 1),
+                    groupKey: "d" + itemDaysSinceEpoch
                 };
             }
             if (itemDateWeekOfYear + 1 === currentWeekOfYear && difference >= -14) {
                 return {
                     title: Locale.LAST_WEEK.toUpperCase(),
-                    date: dateUtils.startOfWeek(currentDate)
+                    date: dateUtils.startOfWeek(currentDate),
+                    groupKey: "w" + itemDate.getFullYear() + "-" + itemDateWeekOfYear
                 };
             }
             if (itemDate.getMonth() === currentDate.getMonth() && itemDate.getFullYear() === currentDate.getFullYear()) {
                 return {
                     title: Locale.EARLIER_THIS_MONTH.toUpperCase(),
-                    date: dateUtils.startOfMonth(currentDate)
+                    date: dateUtils.startOfMonth(currentDate),
+                    groupKey: "m" + itemDate.getFullYear() + "-" + itemDate.getMonth()
                 };
             }
             if (itemDate.getFullYear() === currentDate.getFullYear()) {
                 return {
                     title: Locale[months[itemDate.getMonth()]].toUpperCase(),
-                    date: (new Date(itemDate.getFullYear(), itemDate.getMonth() + 1, 1, 0, 0, 0, 0))
+                    date: (new Date(itemDate.getFullYear(), itemDate.getMonth() + 1, 1, 0, 0, 0, 0)),
+                    groupKey: "m" + itemDate.getFullYear() + "-" + itemDate.getMonth()
                 };
             }
             return {
                 title: itemDate.getFullYear(),
-                date: (new Date(itemDate.getFullYear() + 1, 0, 1, 0, 0, 0, 0))
+                date: (new Date(itemDate.getFullYear() + 1, 0, 1, 0, 0, 0, 0)),
+                groupKey: "y" + itemDate.getFullYear()
             };
         };
     })();

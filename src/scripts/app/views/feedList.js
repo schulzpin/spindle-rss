@@ -54,6 +54,9 @@ define([
             initialize: function () {
 
                 this.el.view = this;
+                // Rows are role="option"; the container has to say it is a listbox.
+                this.el.setAttribute("role", "listbox");
+                this.el.setAttribute("aria-label", "Feeds and folders");
 
                 this.on('attach', this.handleAttach);
 
@@ -190,6 +193,7 @@ define([
                     bg.sources.off('change:folderID', this.handleChangeFolder, this);
                     bg.folders.off('add', this.addFolder, this);
                     bg.sources.off('clear-events', this.handleClearEvents, this);
+                    bg.settings.off('change:showOnlyUnreadSources', this.insertFeeds, this);
                 }
             },
 
@@ -334,7 +338,7 @@ define([
             insertBefore: function (what, where) {
                 let before = null;
                 where.some(function (el) {
-                    if (el.view.model !== what.model && bg.sources.comparator(el.view.model, what.model) === 1) {
+                    if (el.view.model !== what.model && bg.sources.comparator(el.view.model, what.model) > 0) {
                         return before = el;
                     }
                 });

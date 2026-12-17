@@ -34,6 +34,7 @@ define(function (require) {
         },
         {
             title: Locale.OPENHOME,
+            icon: 'external_hyperlink.png',
             action: function () {
                 app.actions.execute('feeds:openHome');
             }

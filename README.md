@@ -1,99 +1,105 @@
-# Smart RSS extension
+# Spindle
 
-## Now officially unmaintained, I _may_ fix some critical issue if any is found within few following weeks, but then I'll archive this repo. Feel free to fork and continue development as you wish
+A calm RSS reader for Firefox — an unofficial community fork of the archived
+[Smart RSS](https://github.com/SmartRSS/Smart-RSS) extension.
 
-Originally developed for Opera 15+ by BS-Harou (Martin Kadlec)
+Spindle keeps the familiar three-pane reader (feeds → headlines → article) on
+the local IndexedDB, adds a calmer, themeable interface, and fixes a number of
+data-integrity problems the original still had.
 
-Translations are in scripts/nls/\*.js
+![Spindle reader](assets/screenshots/01-reader-light.png)
 
-For technical bug reports use issues here on GitHub
+> AMO listing is pending — until it is approved, build from source or take the
+> zip from a [release](../../releases).
 
-## For users
+More screenshots: [`assets/screenshots/`](assets/screenshots/) — dark theme,
+Settings → Appearance, Import & export and Advanced.
 
-Extension is available in following repositories:
+## What's different from Smart RSS
 
-#### AMO: https://addons.mozilla.org/firefox/addon/smart-rss-reader/
+- **Six colour palettes** (light and dark) with a theme manager and a day/night
+  toggle in the toolbar, instead of inverting colours.
+- **Independent font sizes** for the article, the headline list and the UI.
+- **Settings page rebuilt** around a section sidebar with switches instead of
+  Yes/No dropdowns; Import & export is a grid of tiles; Advanced holds three
+  quiet maintenance rows plus a separate danger zone.
+- **Article selection survives feed updates** — refreshing feeds or deleting a
+  different article no longer switches the article you are reading.
+- **New articles land in the right place** in the list, and the feed floor is
+  computed from live articles only (deleted/trashed rows no longer resurrect).
+- **No phantom rows**: an Atom `<id>` change updates the stored article in place
+  instead of creating a temporary `sourceID: -1` row that used to flash and
+  disappear.
+- **Trash handling**: cleanup runs every 12 hours instead of every minute; a
+  `304 Not Modified` is treated as a successful revalidation, not an error.
+- **Updates are persisted**: content/title/unread changes of existing articles
+  are saved to IndexedDB instead of being lost on reload.
+- **Safer imports**: a malformed `.smart` file is validated before anything is
+  cleared, the import transaction is aborted on failure, and OPML feed URLs
+  must be `http(s)`.
+- **Sturdier reader**: invalid dates, empty article URLs and unknown YouTube
+  URL shapes no longer crash the render; the article frame keeps a strict
+  sanitizer allowlist.
+- **No inline YouTube player**: YouTube enclosures render as a thumbnail that
+  links to the watch page — the embed cannot play inside an extension page
+  (no HTTP Referer → YouTube Error 153).
 
-~#### Chrome Web Store: https://chrome.google.com/webstore/detail/eggggihfcaabljfpjiiaohloefmgejic/~
+## Install
 
-If you encounter issue with a specific feed for best results please back up and include current state of that feed in your report, this will be helpful in case the feed changes before I get to check it, thanks in advance
+**From a release artifact**: download the latest zip / xpi from
+[Releases](../../releases) and load it with `about:debugging` → *This Firefox* →
+*Load Temporary Add-on*, or sign it with `web-ext sign`.
 
+**From source**:
 
-## For developers
-
-If you are interested in improving Smart RSS then there are few tips to get started.
-
-First of all you will need several command line tools:
-
--   Git
--   Node.JS (v12 or higher recommended) & npm
-
-To setup your Smart RSS project open your console, go to your projects folders and type:
-
-```
-git clone git@github.com:zakius/Smart-RSS.git smartrss
-cd smartrss
+```bash
 npm install
-```
-
-Sometimes you may encounter texts ending with `*` or `!` in app, first ones are fallbacks to English text when used locale lacks the needed one and the latter are actual keys displayed when even English text is missing, feel free to submit PR's to fill them. If you change wording or punctuation somewhere please comment that line (using GitHub interface) with reasoning like common conventions or special punctuation rules in given language.
-
-### Code Quality
-
-The project uses a clear separation of concerns for code quality:
-
--   **ESLint** checks for logical and semantic issues (potential bugs, unused variables, etc.)
--   **EditorConfig** handles all formatting concerns (indentation, line endings, quotes, etc.)
-
-This separation ensures that ESLint focuses on code correctness while EditorConfig manages consistent formatting across different editors and IDEs.
-
-To lint your code:
-
-```
-npm run lint
-```
-
-This will check your code for:
-
--   Syntax errors and potential bugs
--   Logical issues and best practices
--   Browser extension-specific concerns
-
-### Build System
-
-The build system has been simplified to a plain Node.js script. You can use npm scripts to run the build tasks:
-
-```bash
-# Copy files from src to dist and strip comments
 npm run prepare
-
-# Prepare and create zip package
-npm run package
-
-# Bump version, commit, prepare, and create zip package (patch version)
-npm run release
-
-# Bump minor version, commit, prepare, and create zip package
-npm run release:minor
-
-# Bump major version, commit, prepare, and create zip package
-npm run release:major
-
-# Watch for changes in src directory
-npm run watch
-
-# Bump version number (patch by default)
-npm run bump-version
+npx web-ext run --source-dir dist
 ```
 
-Or you can use the build script directly:
+The extension is Manifest V2 because it relies on a persistent background page
+(`runtime.getBackgroundPage`), which MV3 removes.
+
+## Migrating from Smart RSS
+
+Spindle has its **own extension id** (`{cf4dc1b0-b28e-4c3d-b329-8a6dd8134754}`),
+so it installs next to Smart RSS — Firefox does not carry the old data over.
+
+1. In Smart RSS open settings → **Import & export** → export a `.smart` backup.
+2. In Spindle open the same page and import that file.
+3. Login-protected feeds keep working from their stored credentials; the
+   backup carries them (URL credentials are stripped on export).
+
+## Development
 
 ```bash
-node build.js prepare
-node build.js package
-node build.js release [patch|minor|major]
-node build.js watch
-node build.js bump-version [patch|minor|major]
+npm install                      # dev dependencies
+npm run prepare                  # copy src/ → dist/, strip comments
+npm run lint                     # eslint src/
+node tools/test-article-rebuild.js
+node tools/test-article-removal.js
+node tools/test-feed-floor.js
+node tools/test-existing-update.js
+npm run smoke                    # live WebDriver-BiDi smoke run (needs Firefox)
+node tools/build-amo.js          # build/spindle-<ver>.zip + -source.zip + checklist
 ```
 
-For more details about the build system, see [BUILD.md](BUILD.md).
+- `tools/smoke/README.md` describes what the live smoke run covers and what it
+  deliberately does not.
+- `src/scripts/nls/*.js` hold the translations; a missing string shows as the
+  English text plus `*` (or the key plus `!` when even English is missing).
+- UI wording is English; code and comments are English too.
+- EditorConfig handles formatting, ESLint handles correctness (see
+  `.editorconfig` and `.eslintrc.js`).
+- See [BUILD.md](BUILD.md) for the build script in more detail.
+
+## Credits & License
+
+Originally developed for Opera 15+ by **Martin Kadlec** (BS-Harou), later
+maintained by **zakius** at [SmartRSS/Smart-RSS](https://github.com/SmartRSS/Smart-RSS).
+Spindle is an unofficial fork and is not affiliated with or endorsed by the
+original authors — see [NOTICE.md](NOTICE.md).
+
+The code is licensed under the MIT License (see [LICENSE.md](LICENSE.md));
+third-party libraries keep their licenses in `src/legal/`.

@@ -1,26 +1,35 @@
-define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
+define(["../app/staticdb/actions", "staticdb/shortcuts", "modules/themes", "helpers/safeHtml"], function (
     actions,
-    shortcuts
+    shortcuts,
+    themes,
+    safeHtml
 ) {
-    const entityMap = {
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-    };
-
-    function escapeHtml(string) {
-        return String(string)
-            .replace(/[&<>"']/gm, (s) => {
-                return entityMap[s];
-            })
-            .replace(/\s/, (f) => {
-                return f === " " ? " " : "";
-            });
+    /**
+     * Drops `user:password@` from a feed URL.
+     * A backup should not carry credentials, and an inline one is the easiest
+     * way for them to slip into an OPML or .smart file unnoticed.
+     */
+    function stripUrlCredentials(url) {
+        const value = String(url || "");
+        try {
+            const parsed = new URL(value);
+            if (!parsed.username && !parsed.password) {
+                return value;
+            }
+            parsed.username = "";
+            parsed.password = "";
+            return parsed.toString();
+        } catch (error) {
+            return value; // not a parseable URL - leave it as the user typed it
+        }
     }
 
     function decodeHTML(str = "") {
+        // getAttribute() returns null for a missing attribute, and the default
+        // parameter only covers undefined.
+        if (str === null || str === undefined) {
+            return "";
+        }
         let map = { gt: ">", lt: "<", amp: "&", quot: '"' };
         return str.replace(
             /&(#(?:x[0-9a-f]+|\d+)|[a-z]+);?/gim,
@@ -32,7 +41,7 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                             : parseInt($1.substr(1), 10)
                     );
                 } else {
-                    return map.hasOwnProperty($1) ? map[$1] : $0;
+                    return Object.prototype.hasOwnProperty.call(map, $1) ? map[$1] : $0;
                 }
             }
         );
@@ -46,18 +55,254 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
         }
     };
 
-    const documentReady = () => {
-        if (typeof browser === "undefined") {
-            const warning = document.querySelector(".ff-warning");
-            warning.parentNode.removeChild(warning);
+    /**
+     * Theme manager: two radio groups, one per mode. Picking a palette both
+     * remembers it for that mode and activates it right away - the reader
+     * applies the change through the usual "change:theme" subscription.
+     */
+    function renderThemeManager() {
+        const host = document.querySelector("#theme-list");
+        if (!host) {
+            return;
         }
+        const active = bg.settings.get("theme") || themes.defaultId;
+        const picked = {
+            light: bg.settings.get("themeLight") || "frost",
+            dark: bg.settings.get("themeDark") || "coal",
+        };
+        host.textContent = "";
+
+        ["light", "dark"].forEach((mode) => {
+            const group = document.createElement("fieldset");
+            group.className = "theme-group";
+            group.dataset.mode = mode;
+
+            const legend = document.createElement("legend");
+            legend.textContent = mode === "light" ? "Light theme" : "Dark theme";
+            group.appendChild(legend);
+
+            themes.list
+                .filter((theme) => theme.mode === mode)
+                .forEach((theme) => {
+                    const row = document.createElement("label");
+                    row.className = "theme-option";
+                    row.dataset.themeId = theme.id;
+
+                    const input = document.createElement("input");
+                    input.type = "radio";
+                    input.name = "theme-" + mode;
+                    input.value = theme.id;
+                    input.checked = picked[mode] === theme.id;
+
+                    const swatches = document.createElement("span");
+                    swatches.className = "theme-swatches";
+                    theme.swatches.forEach((color) => {
+                        const chip = document.createElement("span");
+                        chip.style.background = color;
+                        swatches.appendChild(chip);
+                    });
+
+                    const name = document.createElement("span");
+                    name.className = "theme-name";
+                    name.textContent = theme.name;
+
+                    const state = document.createElement("span");
+                    state.className = "theme-state";
+                    state.textContent = theme.id === active ? "in use" : "";
+
+                    input.addEventListener("change", () => {
+                        const key = mode === "light" ? "themeLight" : "themeDark";
+                        bg.settings.save(key, theme.id);
+                        bg.settings.save("theme", theme.id);
+                        renderThemeManager();
+                    });
+
+                    row.appendChild(input);
+                    row.appendChild(swatches);
+                    row.appendChild(name);
+                    row.appendChild(state);
+                    group.appendChild(row);
+                });
+
+            host.appendChild(group);
+        });
+    }
+
+    const PANEL_FALLBACK = "appearance";
+
+    /**
+     * Variant A layout: a sidebar switches one panel at a time. Panels stay in
+     * the DOM the whole time, so every input keeps its id and its listeners -
+     * the switch only toggles `hidden`.
+     */
+    function showPanel(id) {
+        const panels = [...document.querySelectorAll(".panel")];
+        if (!panels.length) {
+            return;
+        }
+        const known = panels.some((panel) => panel.dataset.panel === id);
+        const target = known ? id : PANEL_FALLBACK;
+        panels.forEach((panel) => {
+            panel.hidden = panel.dataset.panel !== target;
+        });
+        document.querySelectorAll(".side-item").forEach((item) => {
+            item.classList.toggle("current", item.dataset.go === target);
+        });
+        if (location.hash.slice(1) !== target) {
+            history.replaceState(null, "", "#" + target);
+        }
+    }
+
+    function clearSearch() {
+        document.querySelectorAll("#panels .hidden").forEach((el) => {
+            el.classList.remove("hidden");
+        });
+    }
+
+    /**
+     * Search filters rows across every panel at once: hiding whole panels would
+     * make "where is this setting" worse than the thing the search is for.
+     */
+    function applySearch(rawQuery) {
+        const query = String(rawQuery || "").trim().toLowerCase();
+        if (!query) {
+            clearSearch();
+            showPanel(location.hash.slice(1));
+            return;
+        }
+        document.querySelectorAll("#panels .panel").forEach((panel) => {
+            let matches = 0;
+            const items = [...panel.querySelectorAll("label, .theme-block, .adv-row")];
+            items.forEach((item) => {
+                const hit = item.textContent.toLowerCase().includes(query);
+                item.classList.toggle("hidden", !hit);
+                if (hit) {
+                    matches += 1;
+                }
+            });
+            [...panel.querySelectorAll(".settings-group")].forEach((group) => {
+                const visible = [...group.querySelectorAll("label, .theme-block")].some(
+                    (item) => !item.classList.contains("hidden")
+                );
+                group.classList.toggle("hidden", !visible);
+            });
+            [...panel.querySelectorAll(".section-header")].forEach((header) => {
+                header.classList.toggle("hidden", matches === 0);
+            });
+            panel.hidden = matches === 0;
+        });
+        document.querySelectorAll(".side-item").forEach((item) => {
+            item.classList.remove("current");
+        });
+    }
+
+    const BOOLEAN_SELECT = "select[id]";
+
+    /**
+     * Boolean settings were a two-item dropdown; a switch says "on/off" at a
+     * glance and gives one obvious control instead of a menu with two entries.
+     *
+     * The <select> stays in the DOM (hidden): saving, migration and every
+     * listener keep working as before - the switch only mirrors its state into
+     * the select and fires the same `change` event the old control did.
+     */
+    function enhanceBooleanSelects() {
+        [...document.querySelectorAll(BOOLEAN_SELECT)].forEach((select) => {
+            const values = [...select.options].map((option) => option.value);
+            if (
+                select.dataset.switched ||
+                values.length !== 2 ||
+                !values.includes("true") ||
+                !values.includes("false")
+            ) {
+                return; // tri-state and list settings keep their dropdown
+            }
+            select.dataset.switched = "1";
+            select.classList.add("switch-source");
+            select.tabIndex = -1;
+
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.className = "switch";
+            box.setAttribute("role", "switch");
+            box.checked = select.value === "true";
+            box.addEventListener("change", () => {
+                select.value = box.checked ? "true" : "false";
+                select.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            select.addEventListener("change", () => {
+                const next = select.value === "true";
+                if (box.checked !== next) {
+                    box.checked = next;
+                }
+            });
+            select.parentNode.insertBefore(box, select);
+        });
+    }
+
+    /**
+     * File inputs are visually replaced by a button-shaped label, so the name
+     * of the chosen file has to be mirrored into the label by hand.
+     */
+    function initFileInputs() {
+        [...document.querySelectorAll(".io-tile input[type=file], .io-file input[type=file]")].forEach((input) => {
+            input.addEventListener("change", () => {
+                const picked = input.files && input.files[0];
+                const label = input.closest(".io-tile, .io-file");
+                const name = label && label.querySelector(".io-file-name");
+                if (name) {
+                    name.textContent = picked ? picked.name : "No file selected";
+                    name.title = picked ? picked.name : "";
+                }
+            });
+        });
+    }
+
+    function initSettingsLayout() {
+        const items = [...document.querySelectorAll(".side-item")];
+        if (!items.length) {
+            return;
+        }
+        items.forEach((item) => {
+            item.addEventListener("click", () => showPanel(item.dataset.go));
+        });
+        window.addEventListener("hashchange", () => showPanel(location.hash.slice(1)));
+        const search = document.querySelector("#settings-search");
+        if (search) {
+            search.addEventListener("input", () => applySearch(search.value));
+        }
+        showPanel(location.hash.slice(1));
+    }
+
+    const documentReady = () => {
+        document.documentElement.lang = (bg.settings && bg.settings.get("lang")) || "en";
+        renderThemeManager();
+        initSettingsLayout();
+        initFileInputs();
+        // Context lets bg.detachPage() match this listener to the options page
+        // when its tab closes; without it the handler leaked onto the model.
+        bg.settings.on("change:theme", renderThemeManager, {
+            el: document.documentElement,
+        });
+        window.addEventListener("pagehide", () => {
+            bg.detachPage(document);
+        });
+        if (typeof browser === "undefined") {
+            const warning = document.querySelector(".ff-warning, .io-warning");
+            if (warning) {
+                warning.parentNode.removeChild(warning);
+            }
+        }
+        const manifest = browser.runtime.getManifest();
         document.querySelector("#version").textContent =
-            browser.runtime.getManifest().version;
+            `${manifest.name || "Spindle"} ${manifest.version}`;
         if (typeof browser !== "undefined") {
             browser.runtime.getBrowserInfo().then((info) => {
-                document.querySelector(
-                    "#browser-info"
-                ).textContent = `${info.vendor} ${info.name} ${info.version} ${info.buildID}`;
+                const line = document.querySelector("#browser-info");
+                // Vendor is always Mozilla here; the long build id belongs in
+                // the tooltip, not in a footer the user reads.
+                line.textContent = `${info.name} ${info.version}`;
+                line.title = `${info.vendor} ${info.name} ${info.version} (${info.buildID})`;
             });
         }
 
@@ -99,15 +344,21 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
         document
             .querySelector("#reset-style")
             .addEventListener("click", handleResetStyle);
-        document
-            .querySelector("#export-settings")
-            .addEventListener("click", handleExportSettings);
-        document
-            .querySelector("#export-smart")
-            .addEventListener("click", handleExportSmart);
-        document
-            .querySelector("#export-opml")
-            .addEventListener("click", handleExportOPML);
+        // Delegated on purpose: the export section is rebuilt when the page
+        // reloads its data, and listeners bound to the old buttons die with them.
+        document.addEventListener("click", (event) => {
+            const button = event.target.closest ? event.target.closest("button") : null;
+            if (!button) {
+                return;
+            }
+            if (button.id === "export-settings") {
+                handleExportSettings();
+            } else if (button.id === "export-smart") {
+                handleExportSmart();
+            } else if (button.id === "export-opml") {
+                handleExportOPML();
+            }
+        });
         document
             .querySelector("#clear-settings")
             .addEventListener("click", handleClearSettings);
@@ -225,7 +476,7 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
             });
 
             for (const region in hotkeys) {
-                if (hotkeys.hasOwnProperty(region)) {
+                if (Object.prototype.hasOwnProperty.call(hotkeys, region)) {
                     const regionElement = document.createElement("section");
                     regionElement.id = region;
                     const regionHeader = document.createElement("h3");
@@ -339,8 +590,12 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
 
     if (document.readyState !== "loading") {
         documentReady();
+        enhanceBooleanSelects();
     } else {
-        document.addEventListener("DOMContentLoaded", documentReady);
+        document.addEventListener("DOMContentLoaded", () => {
+            documentReady();
+            enhanceBooleanSelects();
+        });
     }
 
     function handleLayoutChangeClick(event) {
@@ -405,9 +660,6 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
         if (target.id === "userStyle") {
             browser.runtime.sendMessage({ action: "changeUserStyle" });
         }
-        if (target.id === "invertColors") {
-            browser.runtime.sendMessage({ action: "changeInvertColors" });
-        }
     }
 
     function handleCheck(event) {
@@ -441,9 +693,18 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
 
     function handleExportSmart() {
         const smartExportStatus = document.querySelector("#smart-exported");
+        const credentialFields = ["username", "password"];
         const data = {
             folders: bg.folders.toJSON(),
-            sources: bg.sources.toJSON(),
+            // Basic-auth credentials are not part of a backup: they are stored
+            // obfuscated (ROT13), so a backup file would hand them out in clear.
+            sources: bg.sources.toJSON().map((source) => {
+                const sanitized = Object.assign({}, source);
+                credentialFields.forEach((field) => delete sanitized[field]);
+                sanitized.url = stripUrlCredentials(sanitized.url);
+                sanitized.base = stripUrlCredentials(sanitized.base);
+                return sanitized;
+            }),
             items: bg.items.toJSON(),
         };
 
@@ -485,18 +746,20 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
     function handleExportOPML() {
         function addFolder(doc, title, id) {
             const folder = doc.createElement("outline");
-            folder.setAttribute("text", escapeHtml(title));
-            folder.setAttribute("title", escapeHtml(title));
+            // No pre-escaping: setAttribute stores the raw value and the XML
+            // serialiser escapes it once. escapeHtml() here produced "&amp;amp;".
+            folder.setAttribute("text", title);
+            folder.setAttribute("title", title);
             folder.setAttribute("id", id);
             return folder;
         }
 
         function addSource(doc, title, url) {
             const source = doc.createElement("outline");
-            source.setAttribute("text", escapeHtml(title));
-            source.setAttribute("title", escapeHtml(title));
+            source.setAttribute("text", title);
+            source.setAttribute("title", title);
             source.setAttribute("type", "rss");
-            source.setAttribute("xmlUrl", url);
+            source.setAttribute("xmlUrl", stripUrlCredentials(url));
             return source;
         }
 
@@ -512,7 +775,7 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
         opmlExportStatus.textContent = "Exporting, please wait";
 
         const start =
-            '<?xml version="1.0" encoding="utf-8"?>\n<opml version="1.0">\n<head>\n\t<title>Newsfeeds exported from Smart RSS</title>\n</head>\n<body>';
+            '<?xml version="1.0" encoding="utf-8"?>\n<opml version="1.0">\n<head>\n\t<title>Newsfeeds exported from Spindle</title>\n</head>\n<body>';
         const end = "\n</body>\n</opml>";
 
         const parser = new DOMParser();
@@ -609,6 +872,8 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                     });
                 } else if (message.data.action === "message-settings") {
                     settingsImportStatus.textContent = message.data.value;
+                } else if (message.data.action === "error") {
+                    settingsImportStatus.textContent = message.data.value;
                 }
             };
             worker.postMessage({ action: "settings", value: data });
@@ -617,21 +882,9 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                 alert("Importing error: " + error.message);
             };
         };
-        if (typeof browser !== "undefined") {
-            reader.readAsText(file);
-        } else {
-            const url = browser.runtime.getURL("rss.html");
-            browser.tabs.query({ url: url }, function (tabs) {
-                for (let i = 0; i < tabs.length; i++) {
-                    browser.tabs.remove(tabs[i].id);
-                }
-
-                // wait for clear events to happen
-                setTimeout(function () {
-                    reader.readAsText(file);
-                }, 1000);
-            });
-        }
+        // The old Chrome branch called browser.* while browser was undefined.
+        // This is a Firefox extension; `browser` is always there.
+        reader.readAsText(file);
     }
 
     function handleImportSmart(event) {
@@ -647,7 +900,23 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
         reader.onload = function () {
             const data = JSON.safeParse(this.result);
 
-            if (!data || !data.items || !data.sources) {
+            const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+            // A file can be an object with truthy but malformed collections
+            // (`sources: {}`) and can carry entries like `null` or `{}` without
+            // an id. The worker clears the stores before reading `length` and
+            // before IndexedDB rejects a bad key, so validate the shapes here,
+            // while nothing is lost yet.
+            if (
+                !data ||
+                !Array.isArray(data.items) ||
+                !Array.isArray(data.sources) ||
+                (data.folders !== undefined && !Array.isArray(data.folders)) ||
+                (!data.items.length && !data.sources.length) ||
+                !data.sources.every((entry) => isRecord(entry)) ||
+                !data.items.every((entry) => isRecord(entry)) ||
+                (data.folders !== undefined && !data.folders.every((entry) => isRecord(entry)))
+            ) {
                 smartImportStatus.textContent = "Wrong file";
                 return;
             }
@@ -669,6 +938,8 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                     });
                 } else if (message.data.action === "message") {
                     smartImportStatus.textContent = message.data.value;
+                } else if (message.data.action === "error") {
+                    smartImportStatus.textContent = message.data.value;
                 }
             };
             worker.postMessage({ action: "file-content", value: data });
@@ -677,21 +948,9 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                 alert("Importing error: " + error.message);
             };
         };
-        if (typeof browser !== "undefined") {
-            reader.readAsText(file);
-        } else {
-            const url = browser.runtime.getURL("rss.html");
-            browser.tabs.query({ url: url }, function (tabs) {
-                for (let i = 0; i < tabs.length; i++) {
-                    browser.tabs.remove(tabs[i].id);
-                }
-
-                // wait for clear events to happen
-                setTimeout(function () {
-                    reader.readAsText(file);
-                }, 1000);
-            });
-        }
+        // The old Chrome branch called browser.* while browser was undefined.
+        // This is a Firefox extension; `browser` is always there.
+        reader.readAsText(file);
     }
 
     function handleImportOPML(event) {
@@ -709,7 +968,7 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
             const parser = new DOMParser();
             const doc = parser.parseFromString(this.result, "application/xml");
 
-            if (!doc) {
+            if (!doc || doc.querySelector("parsererror")) {
                 opmlImportStatus.textContent = "Wrong file";
                 return;
             }
@@ -718,16 +977,41 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                 "body > outline[text], body > outline[title]"
             );
 
+            let imported = 0;
+            // Folders created with wait:true earlier in this same import are not
+            // in bg.folders yet, so findWhere missed them and two same-title
+            // groups produced two folders.
+            const folderByTitle = new Map();
+
             [...feeds].forEach((feed) => {
                 if (!feed.hasAttribute("xmlUrl")) {
-                    const subFeeds = feed.querySelectorAll("outline[xmlUrl]");
+                    // Validate children and the folder title BEFORE creating the
+                    // folder: an all-invalid group used to leave an empty folder
+                    // behind, and blank titles collided with each other.
                     const folderTitle = decodeHTML(
-                        feed.getAttribute("title") || feed.getAttribute("text")
+                        feed.getAttribute("title") || feed.getAttribute("text") || ""
                     );
+                    const subFeeds = [...feed.querySelectorAll("outline[xmlUrl]")]
+                        .map((subFeed) => ({
+                            url: safeHtml.safeUrl(decodeHTML(subFeed.getAttribute("xmlUrl") || "")),
+                            title: decodeHTML(
+                                subFeed.getAttribute("title") ||
+                                    subFeed.getAttribute("text") ||
+                                    subFeed.getAttribute("xmlUrl") ||
+                                    ""
+                            ),
+                        }))
+                        .filter((subFeed) => /^https?:\/\//i.test(subFeed.url));
 
-                    const duplicate = bg.folders.findWhere({
-                        title: folderTitle,
-                    });
+                    if (!folderTitle || !subFeeds.length) {
+                        return;
+                    }
+
+                    const duplicate =
+                        folderByTitle.get(folderTitle) ||
+                        bg.folders.findWhere({
+                            title: folderTitle,
+                        });
 
                     const folder =
                         duplicate ||
@@ -737,23 +1021,22 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                             },
                             { wait: true }
                         );
+                    folderByTitle.set(folderTitle, folder);
                     const folderId = folder.get("id");
 
-                    [...subFeeds].forEach((subFeed) => {
+                    subFeeds.forEach((subFeed) => {
                         if (
                             bg.sources.findWhere({
-                                url: decodeHTML(subFeed.getAttribute("xmlUrl")),
+                                url: subFeed.url,
                             })
                         ) {
                             return;
                         }
+                        imported++;
                         bg.sources.create(
                             {
-                                title: decodeHTML(
-                                    subFeed.getAttribute("title") ||
-                                        subFeed.getAttribute("text")
-                                ),
-                                url: decodeHTML(subFeed.getAttribute("xmlUrl")),
+                                title: subFeed.title,
+                                url: subFeed.url,
                                 updateEvery: -1,
                                 folderID: folderId,
                             },
@@ -761,20 +1044,28 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                         );
                     });
                 } else {
+                    const feedUrl = safeHtml.safeUrl(
+                        decodeHTML(feed.getAttribute("xmlUrl") || "")
+                    );
+                    if (!/^https?:\/\//i.test(feedUrl)) {
+                        return;
+                    }
                     if (
                         bg.sources.findWhere({
-                            url: decodeHTML(feed.getAttribute("xmlUrl")),
+                            url: feedUrl,
                         })
                     ) {
                         return;
                     }
+                    imported++;
                     bg.sources.create(
                         {
                             title: decodeHTML(
                                 feed.getAttribute("title") ||
-                                    feed.getAttribute("text")
+                                    feed.getAttribute("text") ||
+                                    feedUrl
                             ),
-                            url: decodeHTML(feed.getAttribute("xmlUrl")),
+                            url: feedUrl,
                             updateEvery: -1,
                         },
                         { wait: true }
@@ -782,11 +1073,15 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                 }
             });
 
-            opmlImportStatus.textContent = "Import completed!";
+            opmlImportStatus.textContent = imported
+                ? "Import completed!"
+                : "No feeds found";
 
-            setTimeout(function () {
-                bg.loader.downloadAll(true);
-            }, 10);
+            if (imported) {
+                setTimeout(function () {
+                    bg.loader.downloadAll(true);
+                }, 10);
+            }
         };
 
         reader.readAsText(file);
@@ -804,9 +1099,16 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
                 "readwrite"
             );
             const settings = transaction.objectStore("settings-backbone");
+            const reboot = () => {
+                browser.alarms.clearAll();
+                browser.runtime.reload();
+            };
+            // Reload only after the clear committed: calling it right after
+            // clear() raced the transaction and could reboot with the old rows.
             settings.clear();
-            browser.alarms.clearAll();
-            browser.runtime.reload();
+            transaction.oncomplete = () => setTimeout(reboot, 50);
+            transaction.onerror = () => setTimeout(reboot, 50);
+            transaction.onabort = () => setTimeout(reboot, 50);
         });
     }
 
@@ -815,10 +1117,33 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
             return;
         }
 
-        bg.indexedDB.deleteDatabase("backbone-indexeddb");
-        localStorage.clear();
-        browser.alarms.clearAll();
-        browser.runtime.reload();
+        const reboot = () => {
+            localStorage.clear();
+            browser.alarms.clearAll();
+            browser.runtime.reload();
+        };
+
+        // Background collections keep their IndexedDB connections open, and an
+        // open connection makes deleteDatabase BLOCK forever. Close them first,
+        // otherwise the reboot timer is the only "success" path.
+        ["settings", "folders", "sources", "items", "toolbars"].forEach((name) => {
+            try {
+                const collection = bg[name];
+                const store = collection && collection.indexedDB;
+                if (store && store.db) {
+                    store.db.close();
+                }
+            } catch (error) {
+                // already closed or a dead proxy - nothing to release
+            }
+        });
+
+        const request = bg.indexedDB.deleteDatabase("backbone-indexeddb");
+        // Wait for the delete to finish; the old code reloaded synchronously
+        // and the wipe could lose the race with the open connections.
+        request.onsuccess = () => setTimeout(reboot, 50);
+        request.onerror = () => setTimeout(reboot, 50);
+        request.onblocked = () => setTimeout(reboot, 500);
     }
 
     function handleClearDeletedStorage() {
@@ -834,11 +1159,14 @@ define(["../app/staticdb/actions", "staticdb/shortcuts"], function (
             .where({
                 deleted: true,
             })
-            .forEach((item) => {
-                item.destroy();
-            });
-        alert("Done,extension will reboot now");
-        browser.runtime.reload();
+            .forEach((item) => item.destroy());
+
+        // destroy() persists asynchronously; the old code reloaded in the same
+        // tick and the deletes could be lost. Give the puts a moment to land.
+        setTimeout(() => {
+            alert("Done,extension will reboot now");
+            browser.runtime.reload();
+        }, 300);
     }
 
     function handleClearFavicons() {

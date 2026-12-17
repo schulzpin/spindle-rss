@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: |
+          node tools/test-article-rebuild.js
+          node tools/test-article-removal.js
+          node tools/test-feed-floor.js
+          node tools/test-existing-update.js
+      - name: Build
+        run: |
+          npm run prepare
+          node tools/build-amo.js
+      - name: Upload AMO package
+        uses: actions/upload-artifact@v4
+        with:
+          name: amo-package
+          path: |
+            build/spindle-*.zip
+            build/AMO-SUBMISSION.md
+          if-no-files-found: error

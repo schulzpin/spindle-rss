@@ -1,0 +1,14 @@
+[
+    {
+        "title": "Meduza",
+        "url": "https://meduza.io/rss/all"
+    },
+    {
+        "title": "Lenta & Co <test> \"quotes\"",
+        "url": "https://lenta.ru/rss/news"
+    },
+    {
+        "title": "Broken feed with creds",
+        "url": "https://user:secret@example.invalid/rss.xml"
+    }
+]
